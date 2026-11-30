@@ -241,19 +241,20 @@ ANAPHORA = {'it', 'its', 'they', 'their', 'them', 'he', 'his', 'she', 'her', 'th
 SEG_RE = re.compile(r'\s*[,;]\s*|\s+(?:and|or|nor|but|plus|versus|vs|as|well)\s+', re.I)       # the separators that join (or set apart) parts of a noun phrase: ", " "; " and the joining words
 
 
-def np_parts(phrase, targets):
+def np_parts(phrase, targets, force=False):
     """The noun phrases a noun phrase of the model stands for: [(phrase, its entities)], or None when it holds no entity.
     Entities of different types (or one entity): the phrase as the model gave it. Two entities of the SAME type ("norbuprenorphine, a metabolite of buprenorphine", "sedation and analgesia"):
     the phrase is split at the separators and every part that holds an entity is a noun phrase of its own (the caller writes one triple per part, with the same predicate);
     a part that still holds two entities of one type is left out."""
     found = entities_in(phrase, targets)
     if not found: return None
-    if not same_type(found): return [(phrase, found)]
+    if not (same_type(found) or (force and len(found) > 1)): return [(phrase, found)]
     parts = []
     for seg in SEG_RE.split(clean_phrase(phrase)):
         seg = seg.strip()
         f = entities_in(seg, targets) if seg else []
         if f and not same_type(f): parts.append((seg, f))
+    if force and not same_type(found): return parts or [(phrase, found)]       # force: the triple as a whole has two entities of one type (one of them in the other noun phrase): the split is needed, a phrase that cannot be split stays whole
     return parts or None
 
 
@@ -830,7 +831,9 @@ def main(argv):
         prev_subject = None                                          # the noun phrases (with their entities) of the subject of the previous triple: the antecedent of a pronoun
         for a in answers:
             a = {k: (unescape_u(v) if isinstance(v, str) else v) for k, v in a.items()}
-            P1, P2 = np_parts(a['np1'], targets), np_parts(a['np2'], targets)
+            f_all = entities_in(a['np1'], targets) + entities_in(a['np2'], targets)
+            force = len(f_all) >= 3 and same_type(f_all)             # NP1 - predicate - NP2 holds three or more entities and two of them are of one type (also one in each noun phrase): no pattern can pair them as they stand, so the noun phrases are split at the separators
+            P1, P2 = np_parts(a['np1'], targets, force), np_parts(a['np2'], targets, force)
             anaphora1 = anaphora2 = False
             for side in (1, 2):                                      # a noun phrase with no entity that starts with a pronoun ("its deletion in beta-cells"): ask the model what the pronoun refers to
                 Pn, npt = (P1, a['np1']) if side == 1 else (P2, a['np2'])
