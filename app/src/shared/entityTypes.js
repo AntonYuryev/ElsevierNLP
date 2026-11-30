@@ -79,7 +79,7 @@ export const ENTITY_TO_TABLE = {
   MedicalProcedure:  'curnames',
   GeneticVariant:    'curnames',
   Pathogen:          'celldictionary',
-  MaskingTerms:      'curnames',
+  MaskingTerms:      'combnames',
   ProteinDomain:     'curnames',
 };
 
