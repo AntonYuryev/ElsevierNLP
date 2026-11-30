@@ -257,6 +257,28 @@ def np_parts(phrase, targets):
     return parts or None
 
 
+REJOIN_ARTICLES = {'the', 'a', 'an'}                                                  # articles the predicate leaves dangling when its tail moves to the noun phrase
+
+
+def rejoin_np(side, np, predicate, targets):
+    """A noun phrase of the model that holds no target entity ("scars" in "which in turn reduces the formation of" - "scars"): the words of the predicate that stand next to it belong to the
+    noun phrase ("formation of scars"). NP2: the fewest words from the END of the predicate are put in front of the noun phrase until it holds an entity (articles left at the end of the
+    predicate go with them: "the formation of scars"); NP1: the fewest words from the START of the predicate are added after it. The words are the model's own, only moved.
+    -> (new noun phrase, new predicate, its parts) or None when no such move gives an entity (or leaves the predicate empty)."""
+    pw = (predicate or '').split()
+    for k in range(1, len(pw)):                                 # k words move, at least one word stays in the predicate
+        if side == 2:
+            moved, rest = pw[len(pw) - k:], pw[:len(pw) - k]
+            while rest and len(rest) > 1 and rest[-1].lower() in REJOIN_ARTICLES: moved.insert(0, rest.pop())
+            new_np, new_pred = ' '.join(moved + [np]), ' '.join(rest)
+        else:
+            moved, rest = pw[:k], pw[k:]
+            new_np, new_pred = ' '.join([np] + moved), ' '.join(rest)
+        parts = np_parts(new_np, targets)
+        if parts and new_pred.strip() and not all(w in INNER_JOINERS for w in _words(new_pred)): return new_np, new_pred, parts
+    return None
+
+
 INNER_JOINERS = {'and', 'or', 'nor', 'but', 'plus', 'versus', 'vs', 'as', 'well'}      # words that join parts of a coordination
 INNER_MARKS = (',', ';')                                                               # the comma and the semicolon join the parts of a coordination too
 INNER_MAX_WORDS = 4                                                                  # a longer stretch between two entities is a phrase of its own, not a predicate
@@ -833,6 +855,16 @@ def main(argv):
             pw = _words(a['predicate'])
             if pw and all(w in INNER_JOINERS for w in pw): note('dropped: the predicate "%s" is only coordinating word(s), not a relation (NP1 "%s", NP2 "%s")' % (a['predicate'], a['np1'], a['np2'])); continue
             if not a['predicate']: note('dropped: no predicate (NP1 "%s", NP2 "%s")' % (a['np1'], a['np2'])); continue
+            for side in (1, 2):                                      # a noun phrase with no entity: the words of the predicate next to it may complete it ("formation of" + "scars")
+                if (P1 if side == 1 else P2) is not None: continue
+                npt = a['np1'] if side == 1 else a['np2']
+                got = rejoin_np(side, npt, a['predicate'], targets)
+                if not got: continue
+                new_np, new_pred, parts = got
+                note('NP%d "%s" holds no target entity: the words of the predicate next to it are joined to it: NP%d "%s", predicate "%s"' % (side, npt, side, new_np, new_pred))
+                a['np%d' % side], a['predicate'] = new_np, new_pred
+                if side == 1: P1 = parts
+                else: P2 = parts
             if P1 is None or P2 is None:
                 note('dropped: %s "%s" (%s - %s - %s) holds no target entity, or only parts with two entities of one type' % ('NP1' if P1 is None else 'NP2', a['np1'] if P1 is None else a['np2'], a['np1'], a['predicate'], a['np2'])); continue
             if not anaphora1 and (len(P1) > 1 or P1[0][0] != a['np1']): note('NP1 "%s" holds entities of one type: split into %s' % (a['np1'], ' | '.join('"%s"' % x[0] for x in P1)))
