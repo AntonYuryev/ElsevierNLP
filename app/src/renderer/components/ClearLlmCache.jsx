@@ -5,10 +5,10 @@ import React, { useState, useEffect } from 'react';
 // Shown in the NLP Runner (Triplefication panel) and in Settings; both show the same value. now = also a "Clear now" button (Settings).
 export default function ClearLlmCache({ now = false, disabled = false }) {
   const [on, setOn] = useState(false);
-  const [info, setInfo] = useState({ bytes: 0, file: '' });
+  const [info, setInfo] = useState({ bytes: 0, file: '', count: null });
   const [msg, setMsg] = useState('');
 
-  const read = () => window.api.llm.cacheState().then(s => { if (s) { setOn(!!s.clear); setInfo({ bytes: s.bytes || 0, file: s.file || '' }); } });
+  const read = () => window.api.llm.cacheState().then(s => { if (s) { setOn(!!s.clear); setInfo({ bytes: s.bytes || 0, file: s.file || '', count: s.count == null ? null : s.count }); } });
   useEffect(() => {
     read();
     const off = window.api.llm.onCacheFlag(v => setOn(!!v));
@@ -22,6 +22,7 @@ export default function ClearLlmCache({ now = false, disabled = false }) {
     read();
   };
   const kb = Math.round(info.bytes / 1024);
+  const size = (info.count == null ? '' : `${info.count.toLocaleString()} answers, `) + `${kb.toLocaleString()} KB`;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -29,7 +30,7 @@ export default function ClearLlmCache({ now = false, disabled = false }) {
         <input type="checkbox" checked={on} disabled={disabled} onChange={e => toggle(e.target.checked)} />
         <span style={on ? { color: 'var(--danger, #c33)', fontWeight: 600 } : undefined}>Clear LLM cache before each run</span>
       </label>
-      <span className="text-xs text-muted">{on ? 'ON: every run starts with an empty cache (off again after a restart)' : `off: answers of earlier runs are reused (cache ${kb.toLocaleString()} KB)`}</span>
+      <span className="text-xs text-muted">{on ? 'ON: every run starts with an empty cache (off again after a restart)' : `off: answers of earlier runs are reused (cache: ${size})`}</span>
       {now && <button className="btn btn-secondary btn-sm" disabled={disabled} title={info.file} onClick={clearNow}>Clear LLM cache now</button>}
       {msg && <span className="text-xs text-muted">{msg}</span>}
     </div>
