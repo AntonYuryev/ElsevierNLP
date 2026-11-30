@@ -565,12 +565,25 @@ function clearLlmCacheFile() {                                   // -> { ok, byt
   return { ok: !error, bytes, error };
 }
 function clearLlmCacheForRun(note) {                             // at the start of a run with an LLM: with the checkbox on the cache is emptied first; note(text) says so in the run's log
+  llmTriple.newRun();                                            // a new run: new common dictionary of its questions when the cache is off
+  try {                                                          // markers of questions "being asked" / "LLM down" that an earlier run (killed, stopped) left in the shared cache would make this run wait
+    const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(llmCacheFile(), { timeout: 3000 });
+    try { db.exec('DELETE FROM inflight'); db.exec('DELETE FROM down'); } catch { /* tables not there yet */ } db.close();
+  } catch { /* no cache file yet, or locked by a run in progress */ }
   if (!llmCacheClearFlag) return;
   const r = clearLlmCacheFile();
   if (note) note(r.ok ? `LLM cache cleared (${Math.round(r.bytes / 1024).toLocaleString()} KB): every sentence is asked of the LLM again` : `The LLM cache could not be cleared: ${r.error}`);
 }
 const sendLlmCacheFlag = () => { try { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('llm:cache:flag', llmCacheClearFlag); } catch {} };
-ipcMain.handle('llm:cache:get', () => { let bytes = 0; try { bytes = fs.statSync(llmCacheFile()).size; } catch {} return { clear: llmCacheClearFlag, file: llmCacheFile(), bytes }; });
+function llmCacheCount() {                                       // the answers in the cache (one row = one question/answer); null when it cannot be read (no file, locked, node:sqlite missing)
+  let db;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    db = new DatabaseSync(llmCacheFile(), { readOnly: true, timeout: 3000 });
+    return Number(db.prepare('SELECT COUNT(*) AS n FROM c').get().n);
+  } catch { return null; } finally { try { db && db.close(); } catch {} }
+}
+ipcMain.handle('llm:cache:get', () => { let bytes = 0; try { bytes = fs.statSync(llmCacheFile()).size; } catch {} return { clear: llmCacheClearFlag, file: llmCacheFile(), bytes, count: llmCacheCount() }; });
 ipcMain.handle('llm:cache:setClear', (_, on) => { llmCacheClearFlag = !!on; sendLlmCacheFlag(); return llmCacheClearFlag; });
 ipcMain.handle('llm:cache:clearNow', () => clearLlmCacheFile());
 function storedTriple() {
@@ -611,7 +624,10 @@ async function refreshLocalLlm() {
 ipcMain.handle('llm:local:state',   () => localLlmState);
 ipcMain.handle('llm:local:refresh', () => refreshLocalLlm());
 // SSH tunnel to a remote Ollama server (plink + .ppk key): local port = "Tunnel port" of the Local LLM settings
-const sendTunnel = (st) => { try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('llm:tunnel:update', st); } catch {} };
+const sendTunnel = (st) => {
+  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('llm:tunnel:update', st); } catch {}
+  if (st && (st.state === 'closed' || st.state === 'failed')) refreshLocalLlm().catch(() => {});          // the tunnel went away: the port (and the model list) must not stay green
+};
 ipcMain.handle('llm:tunnel:start', async (_, { server }) => {
   const r = await llmTriple.startTunnel(getStore(), server || {}, llmTriple.localSettings(getStore()).port, sendTunnel);
   if (r.ok) await refreshLocalLlm();                                 // pull the model names through the new tunnel
@@ -6165,7 +6181,7 @@ ipcMain.handle('reader:relations', async (event, { msxml, cartridges, organism, 
   const sendLlm = (name, d, t) => {
     llmProg.set(name, { done: d, total: t });
     let done2 = 0, total2 = 0; for (const v of llmProg.values()) { done2 += v.done; total2 += v.total; }
-    try { event.sender.send('reader:llm-progress', { done: done2, total: total2, cartridges: llmProg.size }); } catch (_) {}
+    try { event.sender.send('reader:llm-progress', { done: done2, total: total2, cartridges: llmProg.size, per: [...llmProg].map(([name, v]) => ({ name, done: v.done, total: v.total })) }); } catch (_) {}
   };
   tick('');
   const worker = async () => {
