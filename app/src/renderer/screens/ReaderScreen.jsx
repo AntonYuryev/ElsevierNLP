@@ -225,19 +225,19 @@ export default function ReaderScreen({ onShowTable, onShowRelations }) {
       setSelected(ok.length ? ok : l.filter(c => /^standard$/i.test(c.name)).map(c => c.name));
     }).catch(() => {});
     // finding the relations: the cartridges done, and - when the LLM extracts the triples - the sentences it has answered out of those it is asked (all cartridges together), with the time
-    const st = { done: 0, total: 0, label: '', llm: false, ld: 0, lt: 0, lc: 0, t0: Date.now(), names: [] };
+    const st = { done: 0, total: 0, label: '', llm: false, ld: 0, lt: 0, lc: 0, per: [], t0: Date.now(), names: [] };
     const draw = () => {
       let t = `Entities are shown — finding the relations: ${st.done} of ${st.total} cartridges${st.names.length ? ' (done: ' + st.names.join(', ') + ')' : ''}`;
       const el = Math.round((Date.now() - st.t0) / 1000), mm = Math.floor(el / 60), ss = String(el % 60).padStart(2, '0');
       if (!st.llm) t += `, elapsed ${mm}:${ss}`;
       if (st.llm) {
-        t += st.lt ? ` — LLM triples: ${st.ld.toLocaleString()} of ${st.lt.toLocaleString()} sentences answered (${Math.round(100 * st.ld / st.lt)}%)${st.lc ? ' in ' + st.lc + ' cartridge' + (st.lc === 1 ? '' : 's') + ' so far' : ''}, ${mm}:${ss}` : ' — the triples are extracted by the LLM: counting the sentences it will be asked…';
+        t += st.lt ? ` — LLM triples: ${st.ld.toLocaleString()} of ${st.lt.toLocaleString()} sentences answered (${Math.round(100 * st.ld / st.lt)}%)${st.lc ? ' in ' + st.lc + ' cartridge' + (st.lc === 1 ? '' : 's') + ' so far' : ''}, ${mm}:${ss}${st.per.length ? ' — sentences per cartridge (answered/asked): ' + st.per.map(c => `${c.name} ${c.done.toLocaleString()}/${c.total.toLocaleString()}`).join(', ') : ''}` : ' — the triples are extracted by the LLM: counting the sentences it will be asked…';
       }
       setProgress(t);
     };
     stRef.current = { st, draw };
     const off = window.api.reader.onProgress(p => { if (p.label && !st.names.includes(p.label)) st.names.push(p.label); Object.assign(st, { done: p.done, total: p.total, label: p.label || '', llm: !!p.llm }); draw(); });
-    const offLlm = window.api.reader.onLlmProgress(p => { Object.assign(st, { llm: true, ld: p.done, lt: p.total, lc: p.cartridges }); draw(); });
+    const offLlm = window.api.reader.onLlmProgress(p => { Object.assign(st, { llm: true, ld: p.done, lt: p.total, lc: p.cartridges, per: p.per || [] }); draw(); });
     return () => { live = false; off(); offLlm(); };
   }, []);
 
@@ -478,7 +478,7 @@ export default function ReaderScreen({ onShowTable, onShowRelations }) {
     setProgress(`Entities are shown — finding the relations: 0 of ${chosen.length} cartridges…`);
     const S = stRef.current;                                              // the clock of the relations step (conceptscan and LLM alike): redrawn every second
     let tick = null;
-    if (S) { Object.assign(S.st, { done: 0, total: chosen.length, label: '', names: [], llm: false, ld: 0, lt: 0, lc: 0, t0: Date.now() }); tick = setInterval(S.draw, 1000); }
+    if (S) { Object.assign(S.st, { done: 0, total: chosen.length, label: '', names: [], llm: false, ld: 0, lt: 0, lc: 0, per: [], t0: Date.now() }); tick = setInterval(S.draw, 1000); }
     const off = window.api.reader.onRelationsPart(part => {
       if (my !== token.current) return;
       if (part.error) errs.push(part.cartridge + ': ' + part.error);
