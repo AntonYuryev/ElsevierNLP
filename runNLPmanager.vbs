@@ -30,8 +30,12 @@ End Function
 
 If MsgBox("Download the new code from GitHub and restart NLP Manager. This can take a few minutes." & vbCrLf & vbCrLf & "OK = download   |   Cancel = do nothing", vbOKCancel + vbInformation, "NLP Manager") = vbCancel Then WScript.Quit 0
 
-Dim code, log
-code = shell.Run("cmd /c cd /d """ & rootDir & """ && node github-download.js --force > """ & logFile & """ 2>&1", 0, True)
+' Development PC: when the file keep-local-changes.txt is in this folder, files edited here are NOT overwritten (the download runs without --force: a file that differs from the last sync while
+' GitHub still has the version of that sync is kept = the local version is newer; a file changed both here and on GitHub is skipped and listed as CONFLICT in download.log).
+Dim code, log, forceArg
+forceArg = " --force"
+If fso.FileExists(fso.BuildPath(rootDir, "keep-local-changes.txt")) Then forceArg = ""
+code = shell.Run("cmd /c cd /d """ & rootDir & """ && node github-download.js" & forceArg & " > """ & logFile & """ 2>&1", 0, True)
 log = ReadLog()
 If code <> 0 Or InStr(log, "FAILED:") > 0 Then
   MsgBox "The download from GitHub did not succeed, so NLP Manager was NOT restarted (a running copy was left as it is)." & vbCrLf & vbCrLf & Tail(log, 8) & vbCrLf & "Full log: " & logFile, vbExclamation, "NLP Manager"
