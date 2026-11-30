@@ -153,7 +153,15 @@ _PREP_DEFAULT = ('by as to in with for from on at between into without among abo
 _DETERMINERS = 'the a an this that these those its their his her each every both some any all no which who whose than'.split()
 _CONJ = ['and', 'or', 'nor', 'but', 'plus', 'versus', 'vs', 'as', 'well']
 _ADVERBS = ['also', 'not', 'then', 'further', 'thereby']
-MODIFIER_STOP = set(_PREP_DEFAULT) | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS)
+_RELATIVES = ['who', 'whom', 'whose', 'which', 'that', 'why', 'where', 'when']          # relative pronouns / adverbs that connect clauses
+# Discourse connectives: never premodifiers of a noun phrase ("..., which in turn reduces the formation of scars": "in turn" is not part of "formation of scars").
+# Single words stop the premodifiers by themselves; the phrases stop them when they stand directly in front of the noun phrase (their words alone, like "hand" or "result", may be premodifiers).
+CONNECTIVE_WORDS = ('subsequently meanwhile thereafter eventually next finally simultaneously therefore consequently thus hence accordingly however nevertheless nonetheless '
+                    'conversely instead still furthermore moreover besides likewise similarly namely specifically overall ultimately').split()
+CONNECTIVE_PHRASES = [p.split() for p in (
+    'in turn', 'as a result', 'for this reason', 'on the other hand', 'by contrast', 'in addition', 'what is more', 'that is', 'in other words', 'for instance', 'for example',
+    'in short', 'in brief', 'all in all', 'to summarize')]
+MODIFIER_STOP = set(_PREP_DEFAULT) | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS) | set(_RELATIVES) | set(CONNECTIVE_WORDS)
 
 
 def _macro_words(text, name, depth=0):
@@ -180,7 +188,7 @@ def set_modifier_stop(cart):
             if got: preps = got
     except Exception:
         pass
-    MODIFIER_STOP = preps | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS)
+    MODIFIER_STOP = preps | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS) | set(_RELATIVES) | set(CONNECTIVE_WORDS)
 
 
 def _premodified(toks, span, limit, stop):
@@ -190,6 +198,8 @@ def _premodified(toks, span, limit, stop):
     n = 0
     while a > limit and n < MAX_PREMOD:
         t = toks[a - 1]
+        before = [w.lower() for x in toks[max(0, a - 4):a] for w in (x.words or [])]          # the words directly in front of the phrase, the last of them is this token's
+        if any(len(p) <= len(before) and before[len(before) - len(p):] == p for p in CONNECTIVE_PHRASES): break      # "in turn", "as a result" ...: a discourse connective, not a premodifier
         if t.entity or not t.words or any(len(w) <= MIN_PREMOD_LEN or w in MODIFIER_STOP or w in AUX or w in stop for w in t.words): break
         a -= 1; n += 1
     return (a, b), n
