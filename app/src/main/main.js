@@ -1599,6 +1599,7 @@ async function runSplitRules({ produced, outputDir, organism, license, userDict,
       if (!input || !fs.existsSync(input)) { send('warn', `${rec.cartridge.name}.${rule}: no ${fmt} file — skipped`); continue; }
       const vars = { organism: organism || 'Mammal', license: license || '', userDict: userDict || '' };
       const segs = line.split('|').map(x => x.trim()).filter(Boolean).map(sg => ({ exe: sg.split(/\s+/)[0].replace(/^\.\//, ''), args: ruleArgs(sg, vars) }));
+      if (tasks.some(x => x.out.toLowerCase() === path.join(outputDir, `${inBase}.${cartShort}.${rule}.rnef`).toLowerCase())) { send('warn', `${rec.cartridge.name}.${rule}: the same output file is already made by another task of this run — skipped`); continue; }
       tasks.push({ name: `${rec.cartridge.name}.${rule}`, cartPath, segs, input, out: path.join(outputDir, `${inBase}.${cartShort}.${rule}.rnef`), log: rec.log || null });
     }
   }
@@ -1611,12 +1612,25 @@ async function runSplitRules({ produced, outputDir, organism, license, userDict,
       try { procs.push(spawn(exePath, sg.args, { cwd: t.cartPath })); } catch (e) { send('warn', `${t.name}: ${e.message}`); procs.forEach(p => { try { p.kill(); } catch {} }); return resolve(-1); }
     }
     procs.forEach(p => trackProc(runId, p));
-    const input = fs.createReadStream(t.input), output = fs.createWriteStream(t.out);
+    // The .rnef is written under a name of its own (<name>.<runId>.part) and renamed when the chain has finished: two processes can never write into the same file (their blocks would be mixed into
+    // invalid XML), a stopped / killed chain leaves no truncated .rnef, and a complete earlier result is replaced only by a complete new one
+    const tmpOut = `${t.out}.${runId}.part`;
+    const input = fs.createReadStream(t.input), output = fs.createWriteStream(tmpOut);
     input.on('error', () => {}); procs[0].stdin.on('error', () => {});
     input.pipe(procs[0].stdin);
     procs.forEach((p, i) => { if (i + 1 < procs.length) { p.stdout.pipe(procs[i + 1].stdin); procs[i + 1].stdin.on('error', () => {}); } p.stderr.on('data', d => { send('stderr', d.toString()); if (t.log) t.log(d.toString()); }); p.on('error', e => send('warn', `${t.name}: ${e.message}`)); });
     procs[procs.length - 1].stdout.pipe(output);
-    procs[procs.length - 1].on('close', code => output.end(() => resolve(code ?? 0)));
+    procs[procs.length - 1].on('close', code => output.end(() => {
+      const c = code ?? 0;
+      if (stoppedRuns.has(runId)) { try { fs.unlinkSync(tmpOut); } catch {} return resolve(c); }          // stopped: the file is truncated
+      try {
+        let size = 0; try { size = fs.statSync(tmpOut).size; } catch {}
+        const tail = (() => { try { const fd = fs.openSync(tmpOut, 'r'); const b = Buffer.alloc(Math.min(size, 256)); fs.readSync(fd, b, 0, b.length, size - b.length); fs.closeSync(fd); return b.toString('utf8'); } catch { return ''; } })();
+        fs.renameSync(tmpOut, t.out);
+        if (size > 0 && !/<\/batch>\s*$/.test(tail)) { const m = `${t.name}: ${path.basename(t.out)} does not end with </batch> - the RNEF is incomplete (a converter failed or was killed)`; send('warn', m); if (t.log) t.log(m); }
+      } catch (e) { send('warn', `${t.name}: could not write ${path.basename(t.out)}: ${e.message}`); }
+      resolve(c);
+    }));
   });
   const limit = Math.max(1, parseInt(getStore().get('maxParallelCartridges')) || 2);
   let next = 0;
