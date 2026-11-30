@@ -507,7 +507,11 @@ def _widen(toks, flat, phrase, own, other, what, note, t, stop=()):
     if not str(phrase or '').strip(): return own
     sp = find_span(toks, clean_phrase(phrase), flat, trim=False, must=own[0])
     if not sp: note(t, 'the %s "%s" is not words of the sentence: triple dropped' % (what, phrase)); return None
-    if not (sp[0] <= own[0] < sp[1]): note(t, 'the %s "%s" does not contain the entity: triple dropped' % (what, phrase)); return None
+    if not (sp[0] <= own[0] < sp[1]):                                             # the entity is marked several times ("FTO" at the promoter and in "FTO transcriptional activation"): the mention inside the model's phrase is meant
+        same = [i for i in range(sp[0], sp[1]) if toks[i].entity and toks[i].words == toks[own[0]].words and not (other[0] <= i < other[1])]
+        if not same: note(t, 'the %s "%s" does not contain the entity: triple dropped' % (what, phrase)); return None
+        own = (same[0], same[0] + 1)
+        note(t, 'the entity of the %s is the mention inside "%s" (the entity is marked more than once)' % (what, phrase))
     if sp[0] < other[1] and other[0] < sp[1]: note(t, 'the %s "%s" contains the other entity too: triple dropped' % (what, phrase)); return None
     limit = other[1] if other[1] <= sp[0] else 0                                  # the premodifiers: the words in front of the phrase, back to the other side / the sentence start
     sp2, n = _premodified(toks, sp, limit, stop)
@@ -573,15 +577,15 @@ def triples_to_lines(toks, triples, min_ent=2, require_verb=True, first_main=Fal
         # "hypertension (aortic dissection" (9000536, 9010369) ... "hypertension" (9010369) share one id but the first is also aortic dissection: that relation is real
         es, eo = _ents(toks, *s), _ents(toks, *o)
         if es < 1 or eo < 1 or es + eo < min_ent: note(t, 'dropped: subject and object each need a dictionary entity (ID{...}); the subject has %d, the object %d' % (es, eo)); continue
-        if entity_only:                                                         # the same pair and verb once, whether the model called it clause or modifier
-            pair = (s[0], verb if full_predicate else verb.split(' ')[0], o[0])
-            if pair in seen_pairs: note(t, 'dropped: the same pair and verb again'); continue
-            seen_pairs.add(pair)
         if entity_only and (t.get('subject_phrase') or t.get('object_phrase')):                  # pairs mode: the noun phrases of the answer around the two entities
             s2, o2 = _widen(toks, flat, t.get('subject_phrase'), s, o, 'noun phrase 1', note, t, set(vw) | all_pred), _widen(toks, flat, t.get('object_phrase'), o, s, 'noun phrase 2', note, t, set(vw) | all_pred)
             if s2 is None or o2 is None: continue
             if s2[0] < o2[1] and o2[0] < s2[1]: note(t, 'dropped: the two noun phrases overlap'); continue
             s, o = s2, o2
+        if entity_only:                                                         # the same pair and verb once, whether the model called it clause or modifier (after the noun phrases are placed: the mention the model's phrase holds is the one meant)
+            pair = (tuple(s), verb if full_predicate else verb.split(' ')[0], tuple(o))
+            if pair in seen_pairs: note(t, 'dropped: the same pair and verb again'); continue
+            seen_pairs.add(pair)
         sub = ' '.join(x.text for x in toks[s[0]:s[1]])
         if entity_only and (t.get('subject_anaphor') or t.get('object_anaphor')):          # "its deletion in beta-cells": only the PRONOUN is replaced by the antecedent (its markup), the rest stays as written
             sub2 = _anaphoric(toks, flat, t.get('subject_anaphor'), s, o, 'noun phrase 1', note, t) if t.get('subject_anaphor') else sub
