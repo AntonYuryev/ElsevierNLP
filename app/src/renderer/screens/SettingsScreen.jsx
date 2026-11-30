@@ -287,7 +287,10 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
   useEffect(() => {
     window.api.llm.localState().then(st => { if (st) setLocalLlm(st); });
     window.api.llm.findExe().then(p => setExeFound(p || ''));
-    return window.api.llm.onLocalUpdate(st => setLocalLlm(st));
+    const off = window.api.llm.onLocalUpdate(st => setLocalLlm(st));
+    const timer = setInterval(() => { window.api.llm.localRefresh().catch(() => {}); }, 5000);      // the port is looked at again every 5 s while Settings is open: a tunnel that dropped must not stay green
+    window.api.llm.localRefresh().catch(() => {});
+    return () => { off(); clearInterval(timer); };
   }, []);
   // Remote LLM server: the SSH tunnel (plink + .ppk key) that makes its Ollama port appear as the tunnel port above; configurations are saved by name in the user's settings
   const server = settings.llmServer || {};
@@ -855,7 +858,7 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
           </button>
           <span style={{ fontSize: 12, color: localLlm.ok ? 'var(--success, #2a9)' : 'var(--danger, #c33)' }}>
             {localLlm.ok ? `✓ port ${localLlm.port} is open - ${localLlm.models.length} model${localLlm.models.length !== 1 ? 's' : ''}: ${localLlm.models.join(', ') || '(none pulled)'}`
-              : `✗ port ${localLlm.port || settings.llmLocalPort} not reachable${localLlm.error ? ' (' + localLlm.error + ')' : ''}`}
+              : `✗ port ${localLlm.port || settings.llmLocalPort} is closed - ${tunnel.state === 'up' ? 'the tunnel is up but Ollama does not answer through it' : 'the SSH tunnel is closed: click Connect tunnel below (or start Ollama on this machine)'}${localLlm.error ? ' (' + localLlm.error + ')' : ''}`}
           </span>
         </div>
         <div className="form-group" style={{ marginTop: 14, marginBottom: 0 }}>
