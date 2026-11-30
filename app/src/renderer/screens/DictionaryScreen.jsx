@@ -348,7 +348,7 @@ function SingleEntryForm({ cartridges, onSuccess }) {
     const xwSepAR = buildSeparatorSet({ xwords: xwCurnames, xwords_cells: xwCells, xwords_cas: xwCas, xwords_comb: xwCombAR });
 
     // Pre-check every alias against ALL entity tables.
-    // Routing rule (isShortAlias): < 6 letters/digits → exactliteral · otherwise → curnames
+    // Routing rule (isShortAlias): < 6 letters/digits → exactliteral · otherwise → the entity type's dictionary (MaskingTerms → combnames)
     const items = [];
     const filteredOut = []; // aliases that already exist in some table (different entity)
 
@@ -397,7 +397,8 @@ function SingleEntryForm({ cartridges, onSuccess }) {
 
     const hasNew     = items.some(i => i.status === 'new');
     const allAliases = items.map(i => i.alias);
-    const { name: entityName, urn: entityUrn } = hasNew
+    const noObjectName = et?.rnef === 'MaskingTerms';                     // masking terms have no name / URN in ObjectNames: the boxes start empty (nothing is inserted unless the user fills the Name)
+    const { name: entityName, urn: entityUrn } = hasNew && !noObjectName
       ? buildEntityRecord(allAliases, form.entityType)
       : { name: '', urn: '' };
 
@@ -607,7 +608,7 @@ function SingleEntryForm({ cartridges, onSuccess }) {
               )}
 
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
-                ℹ Routing rule: aliases &lt; 6 chars → <strong>ExactLiteral</strong> (Exact match) · 6+ chars → the entity type's dictionary (<strong>Curnames</strong> for Protein, SmallMol …; <strong>CellDictionary</strong> for CellType, Disease, Tissue …)
+                ℹ Routing rule: aliases &lt; 6 chars → <strong>ExactLiteral</strong> (Exact match) · 6+ chars → the entity type's dictionary (<strong>Curnames</strong> for Protein, SmallMol …; <strong>CellDictionary</strong> for CellType, Disease, Tissue …; <strong>combNames</strong> for MaskingTerms)
               </div>
               <table className="data-table" style={{ marginBottom: 16 }}>
                 <thead>
@@ -685,8 +686,9 @@ function SingleEntryForm({ cartridges, onSuccess }) {
                     <select className="form-control" value={pending.entityName}
                       onChange={e => {
                         const name = e.target.value;
-                        setPending(p => ({ ...p, entityName: name, entityUrn: buildEntityUrn(name, p.et) }));
+                        setPending(p => ({ ...p, entityName: name, entityUrn: name ? buildEntityUrn(name, p.et) : '' }));
                       }}>
+                      {pending.et?.rnef === 'MaskingTerms' && <option value="">(none)</option>}
                       {pending.allAliases.map(a => <option key={a} value={a}>{a}</option>)}
                     </select>
                     <label>URN</label>
@@ -4063,7 +4065,7 @@ function BatchImport({ cartridges, onSuccess, onEditRecord }) {
   const computeSameNameUpdates = (conflictsArr, minML = 0) => {
     // Pick the tokenizer based on each row's entity type → default dict table
     // (mirrors the batch import target table selection in configuration).
-    // ENTITY_TO_TABLE: Protein/SmallMol/FunctionalClass/… → curnames
+    // ENTITY_TO_TABLE: Protein/SmallMol/FunctionalClass/… → the entity type's dictionary (MaskingTerms → combnames)
     //                  CellObject/CellProcesses/Tissue/…   → celldictionary
     const tokForRow = (row) => {
       const rnef  = getInputEtRnef(row);
@@ -9074,7 +9076,7 @@ Return this exact JSON structure:
       //   3. Entity-type routing for true descriptive names:
       //        Protein (<1M), Complex (3M-4M),
       //          FunctionalClass (12M-13M),
-      //          Treatment (13M-14M)                              → curnames
+      //          Treatment (13M-14M)                              → the entity type's dictionary (MaskingTerms → combnames)
       //        Small Molecules (1M-2M)                            → casdictionary
       //        everything else                                    → celldictionary
       if (dedupedSynonyms.length > 0) {
