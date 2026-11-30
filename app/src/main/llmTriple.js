@@ -54,12 +54,23 @@ function findExe(store, appRoot) {
   return cands.find(p => p && fs.existsSync(p) && fs.statSync(p).isFile()) || '';
 }
 
+// "Cache assertions" OFF = the answers of earlier runs are not reused. The cartridges of ONE run still share their questions: one file of the temp folder per run (CSLLM_RUN_CACHE) that every conceptscan_llm
+// process of the run uses as the common dictionary (a question is asked of the LLM once, the other cartridges take the answer); the file of the previous run is deleted when a new run starts.
+let runToken = '';
+const runCacheDir = () => path.join(require('os').tmpdir(), 'nlpmanager-llm');
+function newRun() {
+  try { for (const f of fs.readdirSync(runCacheDir())) if (f.startsWith('run-cache-')) { try { fs.unlinkSync(path.join(runCacheDir(), f)); } catch { /* still open by a run in progress */ } } } catch { /* no folder yet */ }
+  runToken = Date.now() + '-' + process.pid;
+}
+function runCacheFile() { if (!runToken) newRun(); try { fs.mkdirSync(runCacheDir(), { recursive: true }); } catch {} return path.join(runCacheDir(), 'run-cache-' + runToken + '.sqlite'); }
+
 // the environment of one run. triple = { kind:'local'|'provider', model }. -> env object (merged with process.env) or throws
 function buildEnv(store, triple, cartridgePath, promptFile) {
   const L = localSettings(store);
   const env = { ...process.env, CSLLM_WORKERS: String(L.maxWorkers), CSLLM_TIMEOUT: String(L.timeout),
                 CSLLM_CACHE: L.cache ? '1' : '0', CSLLM_CACHE_MAX_MB: String(L.cacheMaxMb), CSLLM_CARTRIDGE: cartridgePath || '', CSLLM_PROMPT_FILE: promptFile || '' };
   try { env.CSLLM_CACHE_FILE = path.join(require('electron').app.getPath('userData'), 'conceptscan_llm_cache.sqlite'); } catch { /* not inside Electron (tests): next to the exe */ }
+  if (!L.cache) env.CSLLM_RUN_CACHE = runCacheFile();
   if (triple.kind === 'local') {
     if (!triple.model) throw new Error('Triplefication is set to Local LLM, but no model is chosen: Settings -> Local LLM -> "Model for the functions set to Local LLM".');
     Object.assign(env, { CSLLM_BACKEND: 'ollama', CSLLM_URL: `http://127.0.0.1:${L.port}`, CSLLM_MODEL: triple.model, CSLLM_NUMCTX: String(L.numCtx) });
@@ -226,4 +237,4 @@ function stopTunnel() {
   try { t.proc.kill(); } catch {}
 }
 
-module.exports = { DEFAULT_REFERENT_PROMPT, defaultReferentPrompt, DEFAULT_PAIR_PROMPT, PAIR_ANSWER_LINE, answerLine, findPlink, findSsh, tunnelState, validateServer, startTunnel, stopTunnel, LOCAL_DEFAULTS, localSettings, probeLocalLlm, findExe, buildEnv, defaultPrompt };
+module.exports = { newRun, DEFAULT_REFERENT_PROMPT, defaultReferentPrompt, DEFAULT_PAIR_PROMPT, PAIR_ANSWER_LINE, answerLine, findPlink, findSsh, tunnelState, validateServer, startTunnel, stopTunnel, LOCAL_DEFAULTS, localSettings, probeLocalLlm, findExe, buildEnv, defaultPrompt };
