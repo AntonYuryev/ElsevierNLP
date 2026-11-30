@@ -374,9 +374,40 @@ class Cache:
         self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)
         self.db.execute('CREATE TABLE IF NOT EXISTS c (k TEXT PRIMARY KEY, v TEXT)')
         self.db.commit()
+        self.db.execute('CREATE TABLE IF NOT EXISTS inflight (k TEXT PRIMARY KEY, ts REAL)')     # questions being asked right now (by any conceptscan process of the run): the others wait for the answer instead of asking again
+        self.db.commit()
+        self.owned = set()                                            # the questions this process is asking now
+        self.t0 = time.time()                                         # a "LLM down" note older than this process is from an earlier run
         self.max_bytes = max(0, int(max_mb or 0)) * 1024 * 1024
         self.puts = 0
         self.trim()
+    def claim(self, k, stale):
+        """True = this caller asks the LLM; False = another caller is already asking (a claim older than `stale` seconds is dead: its process was killed)"""
+        with self.lock:
+            self.db.execute('DELETE FROM inflight WHERE k=? AND ts<?', (k, time.time() - stale))
+            n = self.db.execute('INSERT OR IGNORE INTO inflight VALUES (?,?)', (k, time.time())).rowcount
+            self.db.commit()
+            if n == 1: self.owned.add(k)
+        return n == 1
+    def mark_down(self):
+        """the LLM cannot be reached: every conceptscan process of the run learns it from this row (waiters must not wait for answers that will never come)"""
+        with self.lock:
+            self.db.execute('CREATE TABLE IF NOT EXISTS down (ts REAL)')
+            self.db.execute('DELETE FROM down'); self.db.execute('INSERT INTO down VALUES (?)', (time.time(),))
+            self.db.execute('DELETE FROM inflight WHERE k IN (%s)' % ','.join('?' * len(self.owned)), tuple(self.owned)) if self.owned else None
+            self.db.commit()
+    def down_since(self):
+        with self.lock:
+            try: r = self.db.execute('SELECT ts FROM down').fetchone()
+            except sqlite3.Error: return 0
+        return r[0] if r else 0
+    def release(self, k):
+        with self.lock:
+            self.owned.discard(k)
+            self.db.execute('DELETE FROM inflight WHERE k=?', (k,)); self.db.commit()
+    def claimed(self, k):
+        with self.lock:
+            return self.db.execute('SELECT 1 FROM inflight WHERE k=?', (k,)).fetchone() is not None
     def get(self, k):
         with self.lock:
             r = self.db.execute('SELECT v FROM c WHERE k=?', (k,)).fetchone()
@@ -421,37 +452,80 @@ class Llm:
                 with open(cfg['referent_prompt_file'], encoding='utf-8-sig') as f: self.referent_override = f.read().strip()
             except OSError as e:
                 die('cannot read the pronoun prompt file %s: %s' % (cfg['referent_prompt_file'], e), 2)
-        self.cache = Cache(os.environ.get('CSLLM_CACHE_FILE') or os.path.join(APP_DIR, cfg['cache_file']), cfg.get('cache_max_mb', 0)) if cfg['cache'] else None      # CSLLM_CACHE_FILE: the app keeps it in the user data folder (an installed app cannot write next to its exe)
+        self.cache = Cache(os.environ.get('CSLLM_CACHE_FILE') or os.path.join(APP_DIR, cfg['cache_file']), cfg.get('cache_max_mb', 0)) if cfg['cache'] else (Cache(os.environ['CSLLM_RUN_CACHE'], 0) if os.environ.get('CSLLM_RUN_CACHE') else None)     # CSLLM_CACHE_FILE: the app keeps it in the user data folder (an installed app cannot write next to its exe)
         self._bedrock = None
         self._bedrock_lock = threading.Lock()
         self.gate = threading.BoundedSemaphore(max(1, int(cfg.get('workers', 4))))     # pairs mode: at most `workers` requests at a time over all sentences
         self.n_cached = 0                                          # the sentence requests answered from the cache (the progress line tells them from the ones the LLM answered)
         self.n_lock = threading.Lock()
+        self.memo, self.memo_lock = {}, threading.Lock()           # key of the question -> its answer (the questions asked in this run)
 
     def pair(self, text, system):
         """the ONE request of a sentence. text = the plain sentence, system = the prompt (target entities + template). -> (triples, raw answer); triples = [{'np1', 'predicate', 'np2'}]"""
         k = hashlib.sha1(('sent|%s|%s|%s|%s' % (self.backend, self.cfg['model'], system, text)).encode('utf-8')).hexdigest()
-        if self.cache:
+        reply = self._answer(k, text, system)
+        return parse_answers(reply), reply
+
+    def _answer(self, k, text, system, count=True):
+        """the questions of this run in memory: a question already asked (or being asked) by another sentence/thread of this process is never asked again - not even with the cache off. -> the answer"""
+        while True:
+            with self.memo_lock:
+                e = self.memo.get(k)
+                mine = e is None
+                if mine: e = self.memo[k] = {'ev': threading.Event(), 'reply': None}
+            if mine:
+                try:
+                    e['reply'] = self._answer_shared(k, text, system, count)
+                    return e['reply']
+                except BaseException:
+                    with self.memo_lock: self.memo.pop(k, None)        # a failed question is not remembered: the next one asks again
+                    raise
+                finally: e['ev'].set()
+            e['ev'].wait()
+            if e['reply'] is not None:
+                if count:
+                    with self.n_lock: self.n_cached += 1
+                return e['reply']
+
+    def _answer_shared(self, k, text, system, count=True):
+        """the cached answer, else ask the LLM - ONCE per question over all the cartridges of a run: conceptscan processes that run side by side ask the same question (same sentence and entities in several cartridges) only once,
+        the others wait for the answer in the cache (so every cartridge also gets the very same answer)"""
+        ask = {'bedrock': self._ask_bedrock, 'openai': self._ask_openai}.get(self.backend, self._ask_ollama)
+        if not self.cache:
+            with self.gate: return ask(text, system)
+        stale = float(self.cfg.get('timeout', 300)) * (int(self.cfg.get('retries', 2)) + 1) + 30
+        while True:
             hit = self.cache.get(k)
             if hit is not None:
-                with self.n_lock: self.n_cached += 1
-                return parse_answers(hit), hit
-        with self.gate:
-            reply = {'bedrock': self._ask_bedrock, 'openai': self._ask_openai}.get(self.backend, self._ask_ollama)(text, system)
-        triples = parse_answers(reply)
-        if self.cache: self.cache.put(k, reply)
-        return triples, reply
+                if count:
+                    with self.n_lock: self.n_cached += 1
+                return hit
+            if self.cache.down_since() > self.cache.t0: self._unreachable('another cartridge of this run found the LLM server down', mark=False)
+            if self.cache.claim(k, stale):
+                try:
+                    with self.gate: reply = ask(text, system)
+                    self.cache.put(k, reply)
+                    return reply
+                finally: self.cache.release(k)                      # also after a failed request: a waiting cartridge then asks itself
+            t0 = time.time()
+            while time.time() - t0 < stale and self.cache.claimed(k) and self.cache.get(k) is None:
+                if self.cache.down_since() > self.cache.t0: self._unreachable('another cartridge of this run found the LLM server down', mark=False)
+                time.sleep(0.3)
 
     def referent(self, prompt):
         """the second request: the pronoun question, as one user message (no system prompt). -> the raw answer"""
         k = hashlib.sha1(('ref|%s|%s|%s' % (self.backend, self.cfg['model'], prompt)).encode('utf-8')).hexdigest()
-        if self.cache:
-            hit = self.cache.get(k)
-            if hit is not None: return hit
-        with self.gate:
-            reply = {'bedrock': self._ask_bedrock, 'openai': self._ask_openai}.get(self.backend, self._ask_ollama)(RAW + prompt, '')
-        if self.cache: self.cache.put(k, reply)
-        return reply
+        return self._answer(k, RAW + prompt, '', False)
+
+    def _unreachable(self, last, mark=True):
+        """the server cannot be reached after all attempts (nothing listens on the port, the SSH tunnel is down, no DNS, no network): every other sentence would fail the same way, slowly -> report it at once and stop the whole run"""
+        if mark and self.cache:
+            try: self.cache.mark_down()                       # the other cartridges of the run stop at once, and the questions this process was asking are released
+            except Exception: pass
+        with self.n_lock:
+            sys.stderr.write('conceptscan: warning: the LLM is not reachable at %s (%d attempts, last error: %s) - run stopped; is the Ollama server running / the SSH tunnel up?\n' % (self.cfg['url'], int(self.cfg['retries']) + 1, last))
+            sys.stderr.flush()
+            os._exit(3)
 
     def _messages(self, text, system):
         """-> (system text, [(role, content)]): the prompt and the sentence as plain text, no worked examples"""
@@ -468,7 +542,7 @@ class Llm:
         }
         body['options']['num_predict'] = 24 if text.startswith(RAW) else 800      # an ARRAY of triples, keys as in the template's JSON line: no format (Ollama's "json" format only allows one object)
         data = json.dumps(body).encode('utf-8')
-        last = None
+        last = None; connect_failed = False
         for attempt in range(self.cfg['retries'] + 1):
             try:
                 req = urllib.request.Request(self.cfg['url'].rstrip('/') + '/api/chat', data, {'Content-Type': 'application/json'})
@@ -476,8 +550,12 @@ class Llm:
                     return json.loads(r.read().decode('utf-8'))['message']['content']
             except urllib.error.HTTPError as e:     # model missing etc.: retrying does not help
                 raise RuntimeError('Ollama answered HTTP %d: %s' % (e.code, e.read().decode('utf-8', 'replace')[:300]))
-            except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
-                last = e; time.sleep(1 + attempt)
+            except urllib.error.URLError as e:       # no connection at all (refused, no route, DNS, connect timeout)
+                last = e; connect_failed = True
+                if attempt < self.cfg['retries']: time.sleep(1 + attempt)
+            except (OSError, ValueError, KeyError) as e:
+                last = e; connect_failed = False; time.sleep(1 + attempt)
+        if connect_failed: self._unreachable(last)
         raise RuntimeError('LLM request failed (%s) - is Ollama running at %s with model %s?' % (last, self.cfg['url'], self.cfg['model']))
 
     # ── OpenAI-compatible gateway: POST <url>/chat/completions (OpenAI, Portkey and other gateways, vLLM, LM Studio ...) ──
@@ -501,7 +579,7 @@ class Llm:
         if self.cfg.get('top_p') is not None: body['top_p'] = float(self.cfg['top_p'])
         data = json.dumps(body).encode('utf-8')
         url = self.cfg['url'].rstrip('/') + '/chat/completions'
-        last = None
+        last = None; connect_failed = False
         for attempt in range(self.cfg['retries'] + 1):
             try:
                 req = urllib.request.Request(url, data, self._headers())
@@ -515,8 +593,12 @@ class Llm:
                 if e.code in (429, 500, 502, 503, 504) and attempt < self.cfg['retries']:
                     last = 'HTTP %d' % e.code; time.sleep(2 + 2 * attempt); continue
                 raise RuntimeError('the LLM API answered HTTP %d: %s' % (e.code, msg))
-            except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError) as e:
-                last = e; time.sleep(1 + attempt)
+            except urllib.error.URLError as e:
+                last = e; connect_failed = True
+                if attempt < self.cfg['retries']: time.sleep(1 + attempt)
+            except (OSError, ValueError, KeyError, IndexError) as e:
+                last = e; connect_failed = False; time.sleep(1 + attempt)
+        if connect_failed: self._unreachable(last)
         raise RuntimeError('LLM request failed (%s) - check the API base URL %s and the key' % (last, self.cfg['url']))
 
     # ── Amazon Bedrock (Converse API: the same call for Nova, Llama, Claude, Mistral ...) ──
