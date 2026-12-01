@@ -1,6 +1,6 @@
 # NLPmanager — User manual
 
-NLPmanager extracts biological relations from text with the MedScan cartridges (or with an LLM), lets you inspect them, and maintains the dictionaries and patterns the extraction depends on. This manual walks through the screens in the order of a typical session. Installation and configuration are in the [README](../README.md).
+NLPmanager extracts biological relations from text with the Elsevier NLP cartridges (or with an LLM), lets you inspect them, and maintains the dictionaries and patterns the extraction depends on. This manual walks through the screens in the order of a typical session. Installation and configuration are in the [README](../README.md).
 
 **Contents**
 1. [Concepts](#1-concepts)
@@ -24,9 +24,9 @@ NLPmanager extracts biological relations from text with the MedScan cartridges (
 
 | Term | Meaning |
 |---|---|
-| **MedScan** | the Elsevier text-mining engine: it marks the entities (genes, diseases, small molecules …) in sentences using dictionaries |
+| **Elsevier NLP** | the Elsevier text-mining engine: it marks the entities (genes, diseases, small molecules …) in sentences using dictionaries |
 | **Cartridge** | a folder (`Standard.bin`, `Anatomy.bin`, `DiseaseFX.bin` …) with the dictionaries, the sentence pipeline (`locscan.ini`) and the relation patterns for one domain |
-| **Entity markup** | `ID{ids=text}` tokens in a sentence: the entities found by MedScan |
+| **Entity markup** | `ID{ids=text}` tokens in a sentence: the entities found by Elsevier NLP |
 | **ConceptScan** | the last stage of the pipeline: it finds relations between the marked entities with the patterns of the cartridge |
 | **Triplefication** | getting the relations (subject – predicate – object) from an **LLM** instead of ConceptScan; the result is written in the same form, so the patterns still apply |
 | **Asserted / unasserted triple** | a triple of the LLM that a rule of the cartridge also asserts / that no rule joins |
@@ -36,7 +36,7 @@ NLPmanager extracts biological relations from text with the MedScan cartridges (
 ## 2. First start
 
 1. Start the app (`npm run start:built`, or `runNLPmanager.vbs`). The first start builds `conceptscan.exe`; a small window shows the progress.
-2. Open **Settings → Elsevier** and choose the MedScan folder and the license key.
+2. Open **Settings → Elsevier** and choose the Elsevier NLP folder and the license key.
 3. Open **Database** and load the dictionaries (see section 11).
 4. Optional: configure an LLM (section 12).
 
@@ -48,7 +48,7 @@ Five tabs (the selected tab is remembered):
 
 | Tab | Content |
 |---|---|
-| **Elsevier** | *NLP Configuration* (MedScan folder, license, user dictionary, BW filter), Elsevier API credentials (ScienceDirect), Consyn credentials, SciBite CENtree |
+| **Elsevier** | *NLP Configuration* (Elsevier NLP folder, license, user dictionary, BW filter), Elsevier API credentials (ScienceDirect), Consyn credentials, SciBite CENtree |
 | **NCBI** | e-mail and API key for PubMed / PubMed Central |
 | **Online LLM** | provider, API Base URL, key, model, temperature, daily request limit; **Load models** reads the list from the provider |
 | **Local LLM** | Ollama port, workers, timeout, context window, the answer cache, **Remote LLM server (SSH tunnel)** with saved servers |
@@ -68,7 +68,7 @@ The Reader shows a document with the entities highlighted and the relations foun
 - Enter a web address (for example a PubMed Central article) and **Load**, or **Upload file…** for a local file (HTML, PDF, text). Pages are shown in a sandbox; scripts do not run.
 - **Bookmarked / Bookmarks** keep the articles you return to.
 
-**NLP tab** — choose the cartridges and how the triples are produced (MedScan's ConceptScan, or an LLM: local model or online provider). The pipeline runs for every chosen cartridge, several at a time.
+**NLP tab** — choose the cartridges and how the triples are produced (the ConceptScan stage of Elsevier NLP, or an LLM: local model or online provider). The pipeline runs for every chosen cartridge, several at a time.
 
 **Results below the document**
 - **Entities** — all entities found; **Relations** — relations asserted by the rules; **Asserted triples** — LLM triples a rule also asserts; **Unasserted triples** — LLM triples no rule joins (candidates for new patterns).
@@ -109,11 +109,11 @@ Opens RNEF files (from a run, or **Open**) and shows relations, entities and the
 
 ## 8. Dictionary
 
-The Dictionary Manager edits the aliases of the MedScan dictionaries stored in the database.
-- Search by alias or MedScan ID; add, change and delete aliases and their node types.
-- **Import** tab-delimited files `MedscanID<TAB>Alias<TAB>NodeType` (empty ID = new entry; the node type is the display name or the RNEF type); **Export to Files** writes the database back to the cartridge `msdata/` and `xfdata/` folders.
+The Dictionary Manager edits the aliases of the Elsevier NLP dictionaries stored in the database.
+- Search by alias or ID; add, change and delete aliases and their node types.
+- **Import** tab-delimited files `ID<TAB>Alias<TAB>NodeType` (empty ID = new entry; the node type is the display name or the RNEF type); **Export to Files** writes the database back to the cartridge `msdata/` and `xfdata/` folders.
 - Conflicts (the same alias for different entities) are shown and can be resolved by hand or with the LLM (*LLM functions*).
-- Greek letters are converted to Latin; tokenization follows MedScan.
+- Greek letters are converted to Latin; tokenization follows Elsevier NLP.
 
 ## 9. Patterns
 
@@ -121,7 +121,7 @@ Lists the pattern files (`grdata`) of every cartridge, opens them in a built-in 
 
 ## 10. Pipeline
 
-Type or paste a sentence, choose a cartridge and run it through the stages of its pipeline (MedScan, glue stages, ConceptScan). Each stage shows its markup; **diff** shows what a stage changed. Useful for finding out why a relation was or was not found.
+Type or paste a sentence, choose a cartridge and run it through the stages of its pipeline (entity recognition, glue stages, ConceptScan). Each stage shows its markup; **diff** shows what a stage changed. Useful for finding out why a relation was or was not found.
 
 ## 11. Database
 
