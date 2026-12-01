@@ -190,6 +190,7 @@ contextBridge.exposeInMainWorld('api', {
     },
     readFile: (a) => ipcRenderer.invoke('relation:readFile', a),
     saveFile: (a) => ipcRenderer.invoke('relation:saveFile', a),
+    ensureIncludes: (a) => ipcRenderer.invoke('relation:ensureIncludes', a),
     checkFile: (a) => ipcRenderer.invoke('relation:checkFile', a),
     findSetDefs: (a) => ipcRenderer.invoke('relation:findSetDefs', a),
     compileFolder: (a) => ipcRenderer.invoke('relation:compileFolder', a),
