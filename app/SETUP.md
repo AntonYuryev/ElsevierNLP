@@ -10,4 +10,4 @@ npm install
 npm run start:built
 ```
 
-Then **Settings → Elsevier**: MedScan folder and license key; **Database**: load the dictionaries. The database is embedded (no PostgreSQL installation needed).
+Then **Settings → Elsevier**: Elsevier NLP folder and license key; **Database**: load the dictionaries. The database is embedded (no PostgreSQL installation needed).
