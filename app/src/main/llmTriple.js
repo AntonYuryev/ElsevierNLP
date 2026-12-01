@@ -83,6 +83,7 @@ function buildEnv(store, triple, cartridgePath, promptFile) {
       CSLLM_BACKEND: 'openai', CSLLM_URL: url, CSLLM_MODEL: model, CSLLM_APIKEY: String(store.get('llmApiKey') || ''),
       CSLLM_AUTHHEADER: String(store.get('llmAuthHeader') || ''), CSLLM_EXTRAHEADERS: String(store.get('llmExtraHeaders') || ''),
       CSLLM_TEMPERATURE: String(store.get('llmTemperature') ?? 0), CSLLM_TOPP: String(store.get('llmTopP') ?? 0.9),
+      CSLLM_REASONING: (() => { const r = String(store.get('llmReasoningEffort') ?? 'low'); return r === 'off' ? '' : r; })(),
     });
   } else throw new Error('unknown triplefication: ' + triple.kind);
   // the pronoun question edited by the user (Prompt dialog -> Pronoun prompt): a file of the temp folder, read by the exe
