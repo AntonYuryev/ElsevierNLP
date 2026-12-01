@@ -693,6 +693,7 @@ ipcMain.handle('settings:get', () => {
     llmModel:        s.get('llmModel'),
     llmTemperature:  s.get('llmTemperature') ?? 0.2,
     llmTopP:         s.get('llmTopP')        ?? 0.9,
+    llmReasoningEffort: s.get('llmReasoningEffort') ?? 'low',
     llmMaxRequestsPerDay: s.get('llmMaxRequestsPerDay') ?? 1000,
     // Local LLM settings (Ollama on a port / SSH tunnel) and the conceptscan_llm program
     llmLocalPort:       llmTriple.localSettings(s).port,
@@ -761,6 +762,7 @@ ipcMain.handle('settings:set', (_, settings) => {
   if (settings.llmModel        !== undefined) s.set('llmModel',        settings.llmModel);
   if (settings.llmTemperature  !== undefined) s.set('llmTemperature',  settings.llmTemperature);
   if (settings.llmTopP         !== undefined) s.set('llmTopP',         settings.llmTopP);
+  if (settings.llmReasoningEffort !== undefined) s.set('llmReasoningEffort', String(settings.llmReasoningEffort));
   if (settings.llmMaxRequestsPerDay !== undefined) s.set('llmMaxRequestsPerDay', settings.llmMaxRequestsPerDay);
   const posInt = (v, d) => { const n = parseInt(v); return Number.isFinite(n) && n > 0 ? n : d; };
   if (settings.llmLocalPort       !== undefined) { const before = s.get('llmLocalPort'); s.set('llmLocalPort', posInt(settings.llmLocalPort, 11434)); if (before !== s.get('llmLocalPort')) refreshLocalLlm().catch(() => {}); }
