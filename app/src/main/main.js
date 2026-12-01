@@ -2523,6 +2523,7 @@ ipcMain.handle('relation:renameMacro', relWrap((a) => ({ result: relationBuilder
 ipcMain.handle('relation:findSetDefs', relWrap(({ cartPath, file, names }) => ({ defs: relationBuilder.findSetDefs(cartPath, file, names) })));
 ipcMain.handle('relation:readFile', relWrap(({ cartPath, file }) => ({ file: relationBuilder.readMsgrepFile(cartPath, file) })));
 ipcMain.handle('relation:saveFile', relWrap((a) => ({ saved: relationBuilder.saveMsgrepFile(a.cartPath, a) })));
+ipcMain.handle('relation:ensureIncludes', relWrap((a) => ({ result: relationBuilder.ensureMacroIncludes(a.cartPath, a) })));
 ipcMain.handle('relation:checkFile', relWrap(async (a) => ({ check: await relationBuilder.checkMsgrepFile(a.cartPath, a) })));
 ipcMain.handle('relation:compileFolder', relWrap(async ({ cartPath, relDir, dryRun, onlyUsing }) => ({ result: await relationBuilder.compileFolder(cartPath, relDir, { dryRun: !!dryRun, onlyUsing }) })));
 // "Recompile" (Pattern File Editor): every pattern folder of the given cartridges is rebuilt, several at once; progress goes to the window as 'relation:recompileProgress'
