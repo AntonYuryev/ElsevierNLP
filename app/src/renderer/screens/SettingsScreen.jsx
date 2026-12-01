@@ -1,5 +1,5 @@
 import ClearLlmCache from '../components/ClearLlmCache';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { parseExtraHeaders } from '../../shared/llm';
 import { LLM_FUNCTIONS, llmTargetOf } from '../../shared/llmFunctions';
 
@@ -165,6 +165,43 @@ function LlmFunctionRoutes({ settings, set, localModels }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// A model box that lists ALL the models (the browser's own <datalist> shows about 17 and cannot be scrolled): a text box with an arrow; the list scrolls and is narrowed by what is typed
+function ModelCombo({ value, models, onChange, placeholder }) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState('');                      // typed since the list was opened ('' = everything)
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => { if (box.current && !box.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const q = filter.trim().toLowerCase();
+  const shown = q ? models.filter(m => m.toLowerCase().includes(q)) : models;
+  return (
+    <div ref={box} style={{ position: 'relative' }}>
+      <input className="form-control" type="text" value={value} placeholder={placeholder} style={{ paddingRight: 34 }}
+        onChange={e => { onChange(e.target.value); setFilter(e.target.value); if (models.length) setOpen(true); }}
+        onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }} />
+      {models.length > 0 && (
+        <button type="button" title={'All ' + models.length + ' models'} onClick={() => { setFilter(''); setOpen(o => !o); }}
+          style={{ position: 'absolute', right: 1, top: 1, bottom: 1, width: 30, border: 'none', background: 'transparent', color: 'var(--text)', cursor: 'pointer' }}>{open ? '▲' : '▼'}</button>
+      )}
+      {open && (
+        <div style={{ position: 'absolute', zIndex: 60, left: 0, right: 0, top: '100%', marginTop: 2, maxHeight: 320, overflowY: 'auto', background: 'var(--surface, #1e1e2e)', border: '1px solid var(--border)', borderRadius: 6, boxShadow: '0 6px 20px rgba(0,0,0,0.45)' }}>
+          <div style={{ padding: '3px 10px', fontSize: 11, color: 'var(--text-muted)', position: 'sticky', top: 0, background: 'var(--surface, #1e1e2e)', borderBottom: '1px solid var(--border)' }}>{shown.length} of {models.length} models</div>
+          {shown.map(m => (
+            <div key={m} onClick={() => { onChange(m); setOpen(false); }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(124,106,247,0.18)'; }} onMouseLeave={e => { e.currentTarget.style.background = m === value ? 'rgba(124,106,247,0.28)' : 'transparent'; }}
+              style={{ padding: '3px 10px', fontSize: 12, fontFamily: 'monospace', cursor: 'pointer', background: m === value ? 'rgba(124,106,247,0.28)' : 'transparent' }}>{m}</div>
+          ))}
+          {!shown.length && <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>No model contains "{filter}".</div>}
+        </div>
+      )}
     </div>
   );
 }
@@ -742,15 +779,9 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
         {/* Model picker — always a free-text input; datalist provides suggestions when models are loaded */}
         <div className="form-group">
           <label>Model</label>
-          <input className="form-control" type="text" list="llm-models-list"
-            value={settings.llmModel || ''}
-            onChange={e => set('llmModel', e.target.value)}
+          <ModelCombo value={settings.llmModel || ''} models={llmModels} onChange={v => set('llmModel', v)}
             placeholder="Type or paste a model ID (or Test Connection to load suggestions)" />
-          {llmModels.length > 0 && (
-            <datalist id="llm-models-list">
-              {llmModels.map(m => <option key={m} value={m} />)}
-            </datalist>
-          )}
+          {llmModels.length > 0 && <div className="text-xs text-muted" style={{ marginTop: 3 }}>{llmModels.length} models loaded — click the arrow to see all of them (scroll the list); typing narrows it.</div>}
         </div>
 
         {/* Temperature + Top-P */}
