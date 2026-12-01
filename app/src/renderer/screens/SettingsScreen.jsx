@@ -14,6 +14,23 @@ const LLM_PROVIDERS = [
   { name: 'Custom…',                    url: '' },
 ];
 
+// Google's own model list (GET /v1beta/models) has what the OpenAI-compatible list lacks: a display name, a short description, the token limits and whether the model thinks.
+// → { 'models/gemini-2.5-flash': { name, description, input, output, thinking, text } } ({} when the list cannot be read: the ids are shown without it)
+async function fetchGoogleModelInfo(apiKey) {
+  const info = {};
+  try {
+    let token = '';
+    for (let page = 0; page < 10; page++) {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' + encodeURIComponent(apiKey) + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+      const d = await window.api.llm.fetch({ url, method: 'GET' });
+      for (const m of d.models || []) info[m.name] = { name: m.displayName || '', description: m.description || '', input: m.inputTokenLimit, output: m.outputTokenLimit, thinking: !!m.thinking, text: (m.supportedGenerationMethods || []).includes('generateContent') };
+      token = d.nextPageToken || '';
+      if (!token) break;
+    }
+  } catch { /* no descriptions */ }
+  return info;
+}
+
 // Fetch the model list from the provider's API.
 // OpenAI-compatible providers expose GET /models.
 // Anthropic uses a different base path + auth header.
@@ -170,7 +187,7 @@ function LlmFunctionRoutes({ settings, set, localModels }) {
 }
 
 // A model box that lists ALL the models (the browser's own <datalist> shows about 17 and cannot be scrolled): a text box with an arrow; the list scrolls and is narrowed by what is typed
-function ModelCombo({ value, models, onChange, placeholder }) {
+function ModelCombo({ value, models, info = {}, onChange, placeholder }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');                      // typed since the list was opened ('' = everything)
   const box = useRef(null);
@@ -181,7 +198,7 @@ function ModelCombo({ value, models, onChange, placeholder }) {
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
   const q = filter.trim().toLowerCase();
-  const shown = q ? models.filter(m => m.toLowerCase().includes(q)) : models;
+  const shown = q ? models.filter(m => m.toLowerCase().includes(q) || (info[m] && ((info[m].name || '') + ' ' + (info[m].description || '')).toLowerCase().includes(q))) : models;
   return (
     <div ref={box} style={{ position: 'relative' }}>
       <input className="form-control" type="text" value={value} placeholder={placeholder} style={{ paddingRight: 34 }}
@@ -197,7 +214,15 @@ function ModelCombo({ value, models, onChange, placeholder }) {
           {shown.map(m => (
             <div key={m} onClick={() => { onChange(m); setOpen(false); }}
               onMouseEnter={e => { e.currentTarget.style.background = 'rgba(124,106,247,0.18)'; }} onMouseLeave={e => { e.currentTarget.style.background = m === value ? 'rgba(124,106,247,0.28)' : 'transparent'; }}
-              style={{ padding: '3px 10px', fontSize: 12, fontFamily: 'monospace', cursor: 'pointer', background: m === value ? 'rgba(124,106,247,0.28)' : 'transparent' }}>{m}</div>
+              style={{ padding: '3px 10px', fontSize: 12, cursor: 'pointer', background: m === value ? 'rgba(124,106,247,0.28)' : 'transparent' }}>
+              <div style={{ fontFamily: 'monospace', opacity: info[m] && !info[m].text ? 0.6 : 1 }}>{m}{info[m] && info[m].name ? <span style={{ fontFamily: 'inherit', color: 'var(--text-muted)' }}> — {info[m].name}</span> : ''}</div>
+              {info[m] && (
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.35, whiteSpace: 'normal' }}>
+                  {[info[m].input ? 'in ' + Number(info[m].input).toLocaleString() + ' tokens' : '', info[m].output ? 'out ' + Number(info[m].output).toLocaleString() : '', info[m].thinking ? 'thinking model' : '', info[m].text ? '' : 'not for text chat (audio / image / embedding ...)'].filter(Boolean).join(' · ')}
+                  {info[m].description ? <div>{info[m].description}</div> : null}
+                </div>
+              )}
+            </div>
           ))}
           {!shown.length && <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>No model contains "{filter}".</div>}
         </div>
@@ -265,6 +290,7 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
 
   // LLM state
   const [llmModels,     setLlmModels]     = useState([]);
+  const [llmModelInfo,  setLlmModelInfo]  = useState({});            // model id → { name, description, input, output, thinking, text } (Google's list)
   const [llmTesting,    setLlmTesting]    = useState(false);
   const [llmTestResult, setLlmTestResult] = useState(null); // { ok, message }
   const [showLlmKey,    setShowLlmKey]    = useState(false);
@@ -393,6 +419,7 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
         setLlmTestResult({ ok: true, message: 'Connected ✓ — this gateway doesn\'t list models. Type the model name manually.' });
       } else {
         setLlmModels(models);
+        if (/generativelanguage.googleapis.com/.test(url)) fetchGoogleModelInfo(key).then(setLlmModelInfo); else setLlmModelInfo({});
         setSettings(s => ({ ...s, llmModel: models.includes(s.llmModel) ? s.llmModel : models[0] }));
         setLlmTestResult({ ok: true, message: `Connected — ${models.length} model${models.length !== 1 ? 's' : ''} available.` });
       }
@@ -779,7 +806,7 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
         {/* Model picker — always a free-text input; datalist provides suggestions when models are loaded */}
         <div className="form-group">
           <label>Model</label>
-          <ModelCombo value={settings.llmModel || ''} models={llmModels} onChange={v => set('llmModel', v)}
+          <ModelCombo value={settings.llmModel || ''} models={llmModels} info={llmModelInfo} onChange={v => set('llmModel', v)}
             placeholder="Type or paste a model ID (or Test Connection to load suggestions)" />
           {llmModels.length > 0 && <div className="text-xs text-muted" style={{ marginTop: 3 }}>{llmModels.length} models loaded — click the arrow to see all of them (scroll the list); typing narrows it.</div>}
         </div>
