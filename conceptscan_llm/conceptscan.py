@@ -28,9 +28,10 @@ DEFAULTS = {
     'backend': 'ollama',               # 'ollama', 'openai' (any OpenAI-compatible /chat/completions gateway) or 'bedrock'
     'api_key': '',                     # openai backend: bearer key (better: environment CSLLM_APIKEY, so it is not written to a file)
     'auth_header': '',                 # openai backend: name of the header that carries the key instead of "Authorization: Bearer" (e.g. api-key, x-api-key)
+    'reasoning_effort': '',            # openai backend: reasoning_effort sent to thinking models (low/minimal/none/medium/high; empty = not sent; also CSLLM_REASONING)
     'extra_headers': '',               # openai backend: more headers, one "name: value" per line (also CSLLM_EXTRAHEADERS)
     'top_p': None,                     # openai backend: nucleus sampling (unset = the server's default)
-    'max_tokens': 1500,                # openai / bedrock: maximum tokens of the answer
+    'max_tokens': 8192,                # openai / bedrock: maximum tokens of the answer (a thinking model spends them on its reasoning too; a cut-off answer is asked again with 4x)
     'referent_prompt_file': '',        # a text file that REPLACES the pronoun question (CSLLM_REFERENT_PROMPT_FILE); empty = the built-in one (--show-referent-prompt)
     'prompt_file': '',                 # a text file that REPLACES the prompt template (CSLLM_PROMPT_FILE); empty = the built-in template (see --show-pair-prompt)
     'url': 'http://localhost:11434',   # Ollama server
@@ -368,6 +369,7 @@ def load_config():
     if os.environ.get('CSLLM_APIKEY'): cfg['api_key'] = os.environ['CSLLM_APIKEY']
     if os.environ.get('CSLLM_AUTHHEADER'): cfg['auth_header'] = os.environ['CSLLM_AUTHHEADER']
     if os.environ.get('CSLLM_EXTRAHEADERS'): cfg['extra_headers'] = os.environ['CSLLM_EXTRAHEADERS']
+    if os.environ.get('CSLLM_REASONING'): cfg['reasoning_effort'] = os.environ['CSLLM_REASONING']
     if os.environ.get('CSLLM_TOPP'): cfg['top_p'] = float(os.environ['CSLLM_TOPP'])
     if os.environ.get('CSLLM_TEMPERATURE'): cfg['temperature'] = float(os.environ['CSLLM_TEMPERATURE'])
     if os.environ.get('CSLLM_TIMEOUT'): cfg['timeout'] = int(os.environ['CSLLM_TIMEOUT'])
@@ -600,19 +602,25 @@ class Llm:
                 'max_tokens': int(self.cfg.get('max_tokens', 1500)),
                 'messages': ([{'role': 'system', 'content': system}] if system else []) + [{'role': r, 'content': c} for r, c in conv]}
         if self.cfg.get('top_p') is not None: body['top_p'] = float(self.cfg['top_p'])
+        if self.cfg.get('reasoning_effort'): body['reasoning_effort'] = str(self.cfg['reasoning_effort'])      # a thinking model reasons less: faster, cheaper, fewer answers cut off
         data = json.dumps(body).encode('utf-8')
         url = self.cfg['url'].rstrip('/') + '/chat/completions'
         last = None; connect_failed = False
-        for attempt in range(self.cfg['retries'] + 1):
+        for attempt in range(self.cfg['retries'] + 3):                     # (+2: a cut-off answer is asked again with more tokens)
             try:
                 req = urllib.request.Request(url, data, self._headers())
                 with urllib.request.urlopen(req, timeout=self.cfg['timeout']) as r:
                     choice = json.loads(r.read().decode('utf-8'))['choices'][0]
                 if choice.get('finish_reason') == 'length':                 # a thinking model (Gemini, o-series) spends max_tokens on its reasoning: the JSON is cut off
+                    if body['max_tokens'] < 32768:                           # ask again with 4x the tokens (up to 32768)
+                        body['max_tokens'] = min(32768, body['max_tokens'] * 4); data = json.dumps(body).encode('utf-8'); continue
                     raise RuntimeError('the answer was cut off at max_tokens=%d (a thinking model spends them on its reasoning): raise CSLLM_MAXTOKENS' % body['max_tokens'])
                 return choice['message']['content'] or ''
             except urllib.error.HTTPError as e:
                 msg = e.read().decode('utf-8', 'replace')[:300]
+                if e.code == 400 and 'reasoning_effort' in body and re.search(r'reasoning|unsupported|unrecognized|unknown', msg, re.I):      # the provider does not take the field: ask again without it (and for the rest of the run)
+                    del body['reasoning_effort']; self.cfg['reasoning_effort'] = ''; data = json.dumps(body).encode('utf-8')
+                    sys.stderr.write('conceptscan: note: the provider rejected reasoning_effort (%s) - asking without it from now on\n' % msg[:100]); sys.stderr.flush(); continue
                 if e.code in (429, 500, 502, 503, 504) and attempt < self.cfg['retries']:
                     last = 'HTTP %d' % e.code; time.sleep(2 + 2 * attempt); continue
                 raise RuntimeError('the LLM API answered HTTP %d: %s' % (e.code, msg))
