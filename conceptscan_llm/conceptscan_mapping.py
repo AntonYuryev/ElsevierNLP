@@ -234,6 +234,29 @@ def _phrase_at(vw, fw):
     return any(fw[i] in first and fw[i + 1:i + n] == vw[1:] for i in range(len(fw) - n + 1))
 
 
+GAP_ADVERBS = {'also', 'then', 'still', 'now', 'just', 'even', 'further', 'thus', 'thereby', 'both', 'already', 'previously'}      # (not "not": a negation is not skipped)
+
+
+def _is_gap_adverb(w):
+    return w in GAP_ADVERBS or (len(w) > 4 and w.endswith('ly'))
+
+
+def _phrase_gapped(vw, fw):
+    """the words of the predicate in the sentence in order, with adverbs between them: "have been identified" for "have recently been identified" (the adverb is the sentence's, the model left it out)"""
+    n = len(vw)
+    if n < 2: return False
+    first = {vw[0]} | (FORMS[vw[0]] if vw[0] in FORMS else verb_forms(vw[0]))
+    for i, w in enumerate(fw):
+        if w not in first: continue
+        k, j = 1, i + 1
+        while k < n and j < len(fw):
+            if fw[j] == vw[k]: k += 1; j += 1
+            elif _is_gap_adverb(fw[j]) and fw[j] not in vw: j += 1
+            else: break
+        if k == n: return True
+    return False
+
+
 def soft_predicate(vw):
     """the predicate without its leading and trailing prepositions ("by lowering" -> "lowering", "exert similar effects on" -> "exert similar effects"); [] when only prepositions are left"""
     a, b = 0, len(vw)
@@ -246,9 +269,9 @@ def predicate_in_sentence(vw, fw):
     """pairs mode: the words of the predicate stand in a row in the sentence (the first word may be any form of the verb: "have" for "has"). A predicate the model made out of words that are
     all somewhere in the sentence ("by simultaneously decreasing and increasing") is not a phrase of the sentence. When the exact predicate is not there, a softer match is tried without its
     leading and trailing prepositions: "by lowering" is not written so in the sentence ("..., lowering LDL ..."), but "lowering" is - the model only added the preposition of its own reading."""
-    if _phrase_at(vw, fw): return True
+    if _phrase_at(vw, fw) or _phrase_gapped(vw, fw): return True
     soft = soft_predicate(vw)
-    return bool(soft) and soft != list(vw) and _phrase_at(soft, fw)
+    return bool(soft) and soft != list(vw) and (_phrase_at(soft, fw) or _phrase_gapped(soft, fw))
 
 
 def _ents(toks, a, b):
