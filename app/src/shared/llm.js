@@ -178,17 +178,16 @@ export async function callLlm(messages, overrides = {}) {
     ...extraHeaders,
     ...(authHeader ? { [authHeader]: key } : { 'Authorization': `Bearer ${key}` }),
   };
-  const data = await window.api.llm.fetch({
-    url: `${base}/chat/completions`,
-    headers: authHeaders,
-    // Only include temperature / top_p when they differ from the model's implicit
-    // default (1 / 1). Some models (e.g. gpt-5.6-luna via Portkey) reject any
-    // explicit value and return HTTP 400 "unsupported_value".
-    body: {
+  const effort = overrides.reasoningEffort ?? s?.llmReasoningEffort ?? 'low';           // 'off' = not sent; a provider that rejects the field is asked again without it
+  const reqBody = {
       model, messages, max_completion_tokens: 4096,
       ...(temperature != null && temperature !== 1  ? { temperature } : {}),
       ...(top_p       != null && top_p       !== 1  ? { top_p }       : {}),
-    },
-  });
+    };
+  const send = (b) => window.api.llm.fetch({ url: `${base}/chat/completions`, headers: authHeaders, body: b });
+  let data;
+  try { data = await send(effort && effort !== 'off' ? { ...reqBody, reasoning_effort: effort } : reqBody); }
+  catch (e) { if (effort && effort !== 'off' && /reasoning|unsupported|unrecognized|unknown/i.test(String(e && e.message))) data = await send(reqBody); else throw e; }
+  // (temperature / top_p are only sent when they differ from the model's implicit 1: some models, e.g. gpt-5.6-luna via Portkey, reject any explicit value with HTTP 400 "unsupported_value")
   return data.choices?.[0]?.message?.content ?? '';
 }
