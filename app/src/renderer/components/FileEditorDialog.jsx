@@ -182,20 +182,48 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
 
   const change = (v) => setText(focus ? text.slice(0, lo) + v + text.slice(hi) : v);
 
+  // A macro ($CONTAIN ...) typed into a pattern is only known to msgrep when the file that defines it is #included: before a check or a save the edited texts (this file and the pattern-set
+  // files shown under the frame) get the missing #include lines at their top - "#include "../../DictionaryMacros.msgrep"" - and the user is told which. → { text, others: { file: text } } as they are now.
+  const withIncludes = async () => {
+    const res = { text, others: {}, added: [] };
+    const one = async (f, t) => {
+      try {
+        const r = await api.ensureIncludes({ cartPath, file: f, text: t });
+        if (r.ok === false || !r.result) return t;
+        for (const a of r.result.added) res.added.push(f.split(/[\/]/).pop() + ': #include "' + a.include + '" (' + a.macros.join(', ') + ')');
+        for (const n of r.result.inlined) res.added.push(f.split(/[\/]/).pop() + ': ' + n + ' copied in');
+        return r.result.text;
+      } catch { return t; }
+    };
+    if (text !== orig) { const t2 = await one(file, text); if (t2 !== text) { res.text = t2; setText(t2); } }
+    for (const [f, o] of Object.entries(others)) {
+      res.others[f] = o.text;
+      if (o.text === o.orig) continue;
+      const t2 = await one(f, o.text);
+      if (t2 !== o.text) { res.others[f] = t2; setOthers(all => ({ ...all, [f]: { ...all[f], text: t2 } })); }
+    }
+    if (res.added.length) setNote('✓ Added so that msgrep knows the macros: ' + res.added.join(' | '));
+    return res;
+  };
+
   // the edited pattern-set files (other than this one) that the check can take into account: the ones in the same folder
   const runCheck = async () => {
     setNote(''); setCheck({ busy: true });
-    const sig = extraSig;
     try {
-      const r = await api.checkFile({ cartPath, file, text, extra: dirtyOthers.filter(x => dirOf(x.file).toLowerCase() === dirOf(file).toLowerCase()) });
-      setCheck(r.ok === false ? { text, sig, error: r.error } : { text, sig, res: r.check });
-    } catch (e) { setCheck({ text, sig, error: e.message }); }
+      const fx = await withIncludes();
+      const extra = Object.entries(others).filter(([f, o]) => o.text !== o.orig).map(([f]) => ({ file: f, text: fx.others[f] }));
+      const sig = extra.map(x => x.file + '' + x.text).join('');
+      try {
+        const r = await api.checkFile({ cartPath, file, text: fx.text, extra: extra.filter(x => dirOf(x.file).toLowerCase() === dirOf(file).toLowerCase()) });
+        setCheck(r.ok === false ? { text: fx.text, sig, error: r.error } : { text: fx.text, sig, res: r.check });
+      } catch (e) { setCheck({ text: fx.text, sig, error: e.message }); }
+    } catch (e) { setCheck({ text, sig: extraSig, error: e.message }); }
   };
 
   // → true when everything edited here (this file, and the pattern-set files shown under the frame) is on disk afterwards
   const save = async (force = false) => {
     setSaving(true); setNote('');
-    let ok = true; const done = [];
+    let ok = true; const done = []; let fx = { added: [] };
     const put = async (f, content, rec, apply) => {
       const r = await api.saveFile({ cartPath, file: f, text: content, eol: rec.eol, mtime: rec.mtime, force });
       if (r.ok === false) {
@@ -208,12 +236,15 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       apply(r.saved); done.push(r.saved.backup);
     };
     try {
-      if (text !== orig) await put(file, text, loaded, (s) => { setLoaded(l => ({ ...l, mtime: s.mtime })); setOrig(text); });
+      fx = await withIncludes();
+      const textNow = fx.text;
+      if (textNow !== orig) await put(file, textNow, loaded, (s) => { setLoaded(l => ({ ...l, mtime: s.mtime })); setOrig(textNow); });
       for (const [f, o] of Object.entries(others)) {
         if (!ok) break;
-        if (o.text !== o.orig) await put(f, o.text, o, (s) => setOthers(all => ({ ...all, [f]: { ...all[f], orig: o.text, mtime: s.mtime } })));
+        const t2 = fx.others[f] != null ? fx.others[f] : o.text;
+        if (t2 !== o.orig) await put(f, t2, o, (s) => setOthers(all => ({ ...all, [f]: { ...all[f], text: t2, orig: t2, mtime: s.mtime } })));
       }
-      if (ok && done.length) setNote('✓ Saved' + (done.length > 1 ? ' ' + done.length + ' files' : '') + '. A copy of the previous file' + (done.length > 1 ? 's is' : ' is') + ' in ' + done[0].split(/[\\/]/).slice(0, 2).join('\\') + '.');
+      if (ok && done.length) setNote('✓ Saved' + (done.length > 1 ? ' ' + done.length + ' files' : '') + '. A copy of the previous file' + (done.length > 1 ? 's is' : ' is') + ' in ' + done[0].split(/[\\/]/).slice(0, 2).join('\\') + '.' + (fx.added.length ? ' Added so that msgrep knows the macros: ' + fx.added.join(' | ') : ''));
     } catch (e) { setNote('✗ ' + e.message); ok = false; }
     setSaving(false);
     return ok;
