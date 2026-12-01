@@ -204,6 +204,7 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
     llmTemperature:        0.2,
     llmMaxRequestsPerDay:  1000,
     llmTopP:        0.9,
+    llmReasoningEffort: 'low',
     // Local LLM settings
     llmLocalPort:       11434,
     llmLocalMaxWorkers: 4,
@@ -783,6 +784,22 @@ export default function SettingsScreen({ onAliasSearch, onEditRecord }) {
             <div className="text-xs text-muted" style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span>0 — focused</span><span>1 — diverse</span>
             </div>
+          </div>
+        </div>
+
+        {/* Reasoning effort of thinking models */}
+        <div className="form-group" style={{ marginBottom: 0, marginTop: 16 }}>
+          <label>Reasoning effort (thinking models)</label>
+          <select className="form-control" style={{ maxWidth: 260 }} value={settings.llmReasoningEffort ?? 'low'} onChange={e => set('llmReasoningEffort', e.target.value)}>
+            <option value="low">low (default)</option>
+            <option value="minimal">minimal</option>
+            <option value="none">none</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="off">not sent (the provider decides)</option>
+          </select>
+          <div className="text-xs text-muted" style={{ marginTop: 3 }}>
+            Sent as reasoning_effort to OpenAI-compatible providers (Gemini, o-series ...). A thinking model spends tokens on hidden reasoning before it answers: less effort = faster, cheaper, and no answers cut off at the token limit. A provider that does not accept the field is asked again without it.
           </div>
         </div>
 
