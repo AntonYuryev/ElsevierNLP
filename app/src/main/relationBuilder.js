@@ -1249,6 +1249,48 @@ function saveMsgrepFile(cartPath, { file, text, eol, mtime, force }) {
   return { mtime: fs.statSync(abs).mtimeMs, backup: path.relative(cartPath, bk) };
 }
 /**
+ * The macros ($NAME) that the edited text of a file uses but that nothing it can see defines: the files that define them are #included at the top of the text (relative paths from the
+ * file; the file that defines most of them - DictionaryMacros.msgrep of grdata - comes first). What the file can see: its own #defines, everything its #includes reach, and what the files of
+ * its folder that #include it (the Rules.msgrep that calls a pattern set) already include. A macro nobody defines (a built-in such as $ACT) is left alone.
+ * → { text, added: [{ include, macros: [..] }], inlined: [names], unknown: [names] } - the text is unchanged when nothing is missing.
+ */
+function ensureMacroIncludes(cartPath, { file, text }) {
+  const { abs } = msgrepPath(cartPath, file);
+  const src = String(text == null ? '' : text);
+  const t = stripComments(src);
+  const used = new Set([...macroTokens(t)].filter(x => x.charAt(0) === '$'));
+  const idx = buildMacroIndex(cartPath);
+  const dir = path.dirname(abs);
+  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const closure = new Set();
+  for (const m of t.matchAll(/#include\s+"([^"]+)"/g)) closureOf(idx, path.resolve(dir, m[1]), closure);
+  for (const f of idx.files) {                                                    // a file of this folder that includes this one (the Rules file): what it includes is seen as well
+    if (!same(path.dirname(f), dir) || same(f, abs)) continue;
+    const reach = closureOf(idx, f);
+    if ([...reach].some(x => same(x, abs))) for (const x of reach) closure.add(x);
+  }
+  const defined = namesOfFiles(idx, closure);
+  for (const d of extractDefines(t)) defined.add(d.name);
+  const missing = [...used].filter(n => !defined.has(n));
+  const unknown = missing.filter(n => !idx.defs.has(n));
+  const needed = new Set(missing.filter(n => idx.defs.has(n)));
+  if (!needed.size) return { text: src, added: [], inlined: [], unknown };
+  const plan = planMacros(cartPath, idx, needed, { defined, closure });
+  const eol = eolOf(src);
+  const ordered = orderMacroFiles(cartPath, plan.include.map(f => path.relative(cartPath, f)));
+  const added = [];
+  let pre = '';
+  for (const f of ordered) {
+    const inc = path.relative(dir, path.join(cartPath, f)).split(path.sep).join('/');
+    const names = [...namesOfFiles(idx, [path.join(cartPath, f)])].filter(n => needed.has(n));
+    pre += '#include "' + inc + '"' + eol; added.push({ include: inc, macros: names });
+  }
+  const inlined = [];
+  for (const im of plan.inline) { pre += im.text.trim().replace(/\r?\n/g, eol) + eol + eol; inlined.push(im.name); }
+  return { text: pre + (added.length || inlined.length ? eol : '') + src, added, inlined, unknown };
+}
+
+/**
  * Where are the pattern sets (#define &NAME(params)( … )) that the rules of a file call? The file itself and everything it #includes come first (what msgrep sees),
  * then every other .msgrep of the cartridge. → { "&NAME": [{ file (relative to the cartridge, / separators), line, inFile (the file is the one asked about), included }] }
  */
@@ -2609,4 +2651,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
