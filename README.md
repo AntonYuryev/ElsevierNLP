@@ -13,12 +13,14 @@
 |---|---|
 | **CENtree Connector** | **Dictionary Manager** |
 | ![CENtree Connector](Screenshots/CENtreeConnector.png) | ![Dictionary Manager](Screenshots/DictionaryManager.png) |
-| **Download Literaure** | **NLPrunner** |
-| ![Download Literaure](Screenshots/DownloadLiteraure.png) | ![NLPrunner](Screenshots/NLPrunner.png) |
-| **Pattern Editor** | **Pipeline Cartridges** |
-| ![Pattern Editor](Screenshots/PatternEditor.png) | ![Pipeline Cartridges](Screenshots/PipelineCartridges.png) |
-| **Pipeline Steps** | **Result Viewer** |
-| ![Pipeline Steps](Screenshots/PipelineSteps.png) | ![Result Viewer](Screenshots/ResultViewer.png) |
+| **Download Literaure** | **LLMfunctiona** |
+| ![Download Literaure](Screenshots/DownloadLiteraure.png) | ![LLMfunctiona](Screenshots/LLMfunctiona.png) |
+| **NLPrunner** | **Pattern Editor** |
+| ![NLPrunner](Screenshots/NLPrunner.png) | ![Pattern Editor](Screenshots/PatternEditor.png) |
+| **Pipeline Cartridges** | **Pipeline Steps** |
+| ![Pipeline Cartridges](Screenshots/PipelineCartridges.png) | ![Pipeline Steps](Screenshots/PipelineSteps.png) |
+| **Reader** | **Result Viewer** |
+| ![Reader](Screenshots/Reader.png) | ![Result Viewer](Screenshots/ResultViewer.png) |
 <!-- screenshots:end -->
 
 ---
