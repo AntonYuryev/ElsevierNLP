@@ -8,11 +8,18 @@
 
 ### Screenshots
 
-| NLP Runner | Results viewer |
+<!-- screenshots:start -->
+| | |
 |---|---|
-| ![NLP Runner](Screenshots/NLPrunner.png) | ![Results viewer](Screenshots/ResultViewer.png) |
-| **Dictionary Manager** | **Pattern editor** |
-| ![Dictionary Manager](Screenshots/DictionaryManager.png) | ![Pattern editor](Screenshots/PatternEditor.png) |
+| **CENtree Connector** | **Dictionary Manager** |
+| ![CENtree Connector](Screenshots/CENtreeConnector.png) | ![Dictionary Manager](Screenshots/DictionaryManager.png) |
+| **Download Literaure** | **NLPrunner** |
+| ![Download Literaure](Screenshots/DownloadLiteraure.png) | ![NLPrunner](Screenshots/NLPrunner.png) |
+| **Pattern Editor** | **Pipeline Cartridges** |
+| ![Pattern Editor](Screenshots/PatternEditor.png) | ![Pipeline Cartridges](Screenshots/PipelineCartridges.png) |
+| **Pipeline Steps** | **Result Viewer** |
+| ![Pipeline Steps](Screenshots/PipelineSteps.png) | ![Result Viewer](Screenshots/ResultViewer.png) |
+<!-- screenshots:end -->
 
 ---
 
