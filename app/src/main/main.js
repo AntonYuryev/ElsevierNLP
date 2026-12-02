@@ -1645,7 +1645,8 @@ async function runSplitRules({ produced, outputDir, organism, license, userDict,
         let size = 0; try { size = fs.statSync(tmpOut).size; } catch {}
         const tail = (() => { try { const fd = fs.openSync(tmpOut, 'r'); const b = Buffer.alloc(Math.min(size, 256)); fs.readSync(fd, b, 0, b.length, size - b.length); fs.closeSync(fd); return b.toString('utf8'); } catch { return ''; } })();
         fs.renameSync(tmpOut, t.out);
-        if (size > 0 && !/<\/batch>\s*$/.test(tail)) { const m = `${t.name}: ${path.basename(t.out)} does not end with </batch> - the RNEF is incomplete (a converter failed or was killed)`; send('warn', m); if (t.log) t.log(m); }
+        // a rule that found nothing leaves only the XML header (a few bytes, no <batch>): an empty result, not an incomplete file
+        if (size > 0 && !/<\/batch>\s*$/.test(tail) && (size > 256 || /<batch/.test(tail))) { const m = `${t.name}: ${path.basename(t.out)} does not end with </batch> - the RNEF is incomplete (a converter failed or was killed)`; send('warn', m); if (t.log) t.log(m); }
       } catch (e) { send('warn', `${t.name}: could not write ${path.basename(t.out)}: ${e.message}`); }
       resolve(c);
     }));
