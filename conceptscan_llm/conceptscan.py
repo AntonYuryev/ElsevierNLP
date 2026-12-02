@@ -281,6 +281,45 @@ def rejoin_np(side, np, predicate, targets):
     return None
 
 
+GLUE_STOP_WORDS = {'whom', 'who', 'where', 'that', 'which', 'when', 'why', 'how', 'whoever', 'wherever', 'whatever', 'however', 'whenever', 'whichever', 'whomever', 'whose'}      # relative pronouns / adverbs: a new clause starts, the two triples are not one relation
+
+
+def glue_triples(answers, toks, targets):
+    """Neighbouring triples of the model that are each unusable because a noun phrase holds no target entity ("Ketamine - has - indications", "indications - for - sedation and analgesia"):
+    NP2 of the first is NP1 of the second. They are glued into one triple: NP1 of the first, NP2 of the second, and ALL the words of the sentence between the two as the predicate
+    ("has distinct indications for"). Only when no entity, no punctuation (, ; ( )) and no relative pronoun / adverb (who, whom, whose, which, that, where, when, why, how, whoever ...) stands between. A chain of three or more is glued step by step.
+    -> (new answers, [description of each glue])"""
+    ua = [{k: (unescape_u(v) if isinstance(v, str) else v) for k, v in a.items()} for a in answers]
+    key = lambda t: ' '.join(_words(clean_phrase(t or '')))
+    bad = lambda a: bool(a.get('np1') and a.get('np2')) and (np_parts(a['np1'], targets) is None or np_parts(a['np2'], targets) is None) and not (_words(a['np1']) or ['x'])[0] in ANAPHORA
+    cand = [a for a in ua if bad(a)]
+    made, log = [], []
+    def span(t):
+        try: return find_span(toks, clean_phrase(t), None, trim=False)
+        except Exception: return None
+    changed = True
+    while changed:
+        changed = False
+        for x in list(cand):
+            for y in list(cand):
+                if x is y or not key(x['np2']) or key(x['np2']) != key(y['np1']): continue
+                s1, sm, s3 = span(x['np1']), span(x['np2']), span(y['np2'])
+                if not (s1 and sm and s3 and s1[1] <= sm[0] and sm[1] <= s3[0]): continue
+                between = toks[s1[1]:s3[0]]
+                if not between or any(t.entity or t.text in (',', ';', '(', ')') or any(w in GLUE_STOP_WORDS for w in t.words) for t in between): continue
+                pred = ' '.join(t.text for t in between if t.words).strip()
+                if not pred: continue
+                g = {'np1': x['np1'], 'predicate': pred, 'np2': y['np2']}
+                log.append('glued the neighbouring triples "%s - %s - %s" and "%s - %s - %s" into "%s - %s - %s"' % (x['np1'], x['predicate'], x['np2'], y['np1'], y['predicate'], y['np2'], g['np1'], g['predicate'], g['np2']))
+                cand = [c for c in cand if c is not x and c is not y]
+                if bad(g): cand.append(g)
+                else: made.append(g)
+                changed = True
+                break
+            if changed: break
+    return made, log
+
+
 INNER_JOINERS = {'and', 'or', 'nor', 'but', 'plus', 'versus', 'vs', 'as', 'well'}      # words that join parts of a coordination
 INNER_MARKS = (',', ';')                                                               # the comma and the semicolon join the parts of a coordination too
 INNER_MAX_WORDS = 4                                                                  # a longer stretch between two entities is a phrase of its own, not a predicate
@@ -835,6 +874,9 @@ def main(argv):
             refmemo[(npt, side)] = res
             reflog.append('--- PRONOUN QUESTION (NP%d "%s"):\n%s\n--- PRONOUN ANSWER: %s\n--- PRONOUN RESULT: %s' % (side, npt, prompt2, (reply or '').strip(), ent['name'] if ent else 'none'))
             return res
+        glued, glue_log = glue_triples(answers, toks, targets) if len(answers) > 1 else ([], [])
+        for msg in glue_log: note(msg)
+        answers = list(answers) + glued
         trip, seen = [], set()
         prev_subject = None                                          # the noun phrases (with their entities) of the subject of the previous triple: the antecedent of a pronoun
         for a in answers:
