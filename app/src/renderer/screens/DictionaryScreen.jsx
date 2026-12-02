@@ -9180,6 +9180,19 @@ Return this exact JSON structure:
     setSaving(idx);
     try {
 
+    // ── keywords: letters only (medscan aborts the dictionary compile on digits, hyphens, ...) ──
+    {
+      const badKw = rec.aliases
+        .filter(a => !a._deleted && a.dict === 'keywords')
+        .flatMap(a => String(a.alias || '').split(',').map(s => s.trim()).filter(Boolean))
+        .filter(k => !/^[a-zA-Z]+$/.test(k));
+      if (badKw.length > 0) {
+        setSaving(null);
+        setError(`Not saved - keywords may contain only letters (a-z); remove or correct: ${[...new Set(badKw)].map(k => `"${k}"`).join(', ')}`);
+        return;
+      }
+    }
+
     // ── CASdictionary: chemNames token check + approval (shared addToCasDictionary route) ──
     // Asked up-front, BEFORE anything is written, so declining cancels the whole save.
     {
