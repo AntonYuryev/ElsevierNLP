@@ -18,6 +18,7 @@ import sys, os, re, json, time, hashlib, sqlite3, threading, urllib.request, url
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import conceptscan_mapping as _cm  # noqa: E402
 from conceptscan_mapping import find_span, unescape_u, Tok, ENT_RE, WORD_RE, clean_phrase, tokenize, triples_to_lines, plain_text, NodeTyper, load_ranges, set_modifier_stop  # noqa: E402
 import conceptscan_version  # noqa: E402
 from conceptscan_frames import load_catalog, candidate_pairs  # noqa: E402
@@ -287,7 +288,7 @@ GLUE_STOP_WORDS = {'whom', 'who', 'where', 'that', 'which', 'when', 'why', 'how'
 def glue_triples(answers, toks, targets):
     """Neighbouring triples of the model that are each unusable because a noun phrase holds no target entity ("Ketamine - has - indications", "indications - for - sedation and analgesia"):
     NP2 of the first is NP1 of the second. They are glued into one triple: NP1 of the first, NP2 of the second, and ALL the words of the sentence between the two as the predicate
-    ("has distinct indications for"). Only when no entity, no punctuation (, ; ( )) and no relative pronoun / adverb (who, whom, whose, which, that, where, when, why, how, whoever ...) stands between. A chain of three or more is glued step by step.
+    ("has distinct indications for"). Only when no entity, no punctuation (, ; ( )), no relative pronoun / adverb (who, whom, whose, which, that, where, when, why, how, whoever ...) and none of the stop words of the premodifier rule (determiners, conjunctions, adverbs, discourse connectives; NOT prepositions and NOT the articles a / an / the) stands between. A chain of three or more is glued step by step.
     -> (new answers, [description of each glue])"""
     ua = [{k: (unescape_u(v) if isinstance(v, str) else v) for k, v in a.items()} for a in answers]
     key = lambda t: ' '.join(_words(clean_phrase(t or '')))
@@ -306,7 +307,9 @@ def glue_triples(answers, toks, targets):
                 s1, sm, s3 = span(x['np1']), span(x['np2']), span(y['np2'])
                 if not (s1 and sm and s3 and s1[1] <= sm[0] and sm[1] <= s3[0]): continue
                 between = toks[s1[1]:s3[0]]
-                if not between or any(t.entity or t.text in (',', ';', '(', ')') or any(w in GLUE_STOP_WORDS for w in t.words) for t in between): continue
+                bw = [w.lower() for t in between for w in t.words]
+                stop = (set(GLUE_STOP_WORDS) | _cm.MODIFIER_STOP) - _cm.MODIFIER_PREPS - set(_cm.PREPOSITIONS) - {'a', 'an', 'the'}          # the stop words of the premodifier rule; prepositions and the articles a / an / the are not among them: they belong to the predicate ("has indications FOR", "has A role in")
+                if not between or any(t.entity or t.text in (',', ';', '(', ')') for t in between) or any(w in stop for w in bw) or any(bw[i:i + len(ph)] == ph for ph in _cm.CONNECTIVE_PHRASES for i in range(len(bw) - len(ph) + 1)): continue
                 pred = ' '.join(t.text for t in between if t.words).strip()
                 if not pred: continue
                 g = {'np1': x['np1'], 'predicate': pred, 'np2': y['np2']}
