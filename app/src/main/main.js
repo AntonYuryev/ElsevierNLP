@@ -325,6 +325,8 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // Create installer (Database screen) + first-start setup of an installed copy (installer.js); the Impl functions are the handlers without their dialogs
+  const installerSetup = require('./installer')({ app, ipcMain, dialog, getStore, getMainWindow: () => mainWindow, dbBackup: dbBackupImpl, dbRestore: dbRestoreImpl, deployDicts: deployDictsImpl, DEPLOY_FILE_MAP });
   try {
     await startEmbeddedPostgres();
     // Apply schema (idempotent — CREATE TABLE IF NOT EXISTS) and ensure
@@ -357,6 +359,7 @@ app.whenReady().then(async () => {
     // Still open the window — DB errors will surface as query errors
   }
   createWindow();
+  mainWindow.webContents.once('did-finish-load', () => { installerSetup.firstRun().catch(e => console.error('[Installer] first-run setup failed:', e && e.message)); });   // installed copy, first start: place MEDSCAN, restore + deploy the dictionaries
   mainWindow.webContents.once('did-finish-load', () => { refreshLocalLlm().then(autoConnectTunnel).catch(() => {}); });   // is the local LLM port open? which models?
   // Deploy HTML converter to all cartridges in the configured MEDSCAN directory
   try { deployHtmlConverter(getStore().get('medscanDir')); } catch {}
@@ -2227,7 +2230,7 @@ async function exportTablePaged({ dbq, buildQuery, rowToLine, finalPathFor, spli
   return { total, orgCount: tmpFiles.size };
 }
 
-ipcMain.handle('medscan:deployDicts', async (event, { cartridges, medscanDir }) => {
+async function deployDictsImpl({ cartridges, medscanDir }) {
   const send = (type, data) => {
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('deploy:event', { type, data });
   };
@@ -2491,7 +2494,8 @@ ipcMain.handle('medscan:deployDicts', async (event, { cartridges, medscanDir }) 
     send('error', e.message);
     return { ok: false, error: e.message };
   }
-});
+}
+ipcMain.handle("medscan:deployDicts", (_e, opts) => deployDictsImpl(opts));
 
 // ── Patterns screen: "New relation" wizard (see relationBuilder.js) ───────────────
 const relationBuilder = require('./relationBuilder');
@@ -3805,7 +3809,7 @@ function createReadStream(filePath) {
   return raw;
 }
 
-ipcMain.handle('db:backup', async () => {
+async function dbBackupImpl(opts = {}) {
   const startedAt = new Date();
   let startMs     = Date.now();   // reset below, once the user has chosen the save location
 
@@ -3818,7 +3822,7 @@ ipcMain.handle('db:backup', async () => {
   const skippedTables = []; // tables that failed to back up
 
   try {
-    const { canceled, filePath: outPath } = await dialog.showSaveDialog(mainWindow, {
+    const { canceled, filePath: outPath } = opts.outPath ? { canceled: false, filePath: opts.outPath } : await dialog.showSaveDialog(mainWindow, {
       title: 'Save Database Backup',
       defaultPath: `nlpmanager-backup-${startedAt.toISOString().slice(0,10)}.nlpdb.gz`,
       filters: [
@@ -3921,7 +3925,8 @@ ipcMain.handle('db:backup', async () => {
     }
     return { ok: false, error: e.message };
   }
-});
+}
+ipcMain.handle("db:backup", (_e, opts) => dbBackupImpl(opts || {}));
 
 // ── Phase 1: stream NDJSON into per-table temp files (no whole-file buffering) ──
 // Returns { header, tableOrder, tempFiles: { tbl → tmpPath } }
@@ -4239,7 +4244,7 @@ async function restoreStreaming(pool, filePath, { concurrency = 6, onStart, onDo
   if (readErr) throw readErr;
 }
 
-ipcMain.handle('db:restore', async () => {
+async function dbRestoreImpl(opts = {}) {
   let startMs = Date.now();   // reset below, once the user has chosen the file
   const sendProgress = (data) => {
     const elapsedSec = Math.round((Date.now() - startMs) / 1000);
@@ -4250,7 +4255,7 @@ ipcMain.handle('db:restore', async () => {
   const skippedTables  = [];
   try {
     const lastDir = getStore().get('lastRestoreDir') || '';
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    const { canceled, filePaths } = opts.filePath ? { canceled: false, filePaths: [opts.filePath] } : await dialog.showOpenDialog(mainWindow, {
       title: 'Open Database Backup',
       ...(lastDir && fs.existsSync(lastDir) ? { defaultPath: lastDir } : {}),
       properties: ['openFile'],
@@ -4375,7 +4380,8 @@ ipcMain.handle('db:restore', async () => {
     }
     return { ok: false, error: e.message };
   }
-});
+}
+ipcMain.handle("db:restore", (_e, opts) => dbRestoreImpl(opts || {}));
 
 // ── Retokenize existing aliases with updated tokenization rules ───────────────
 ipcMain.handle('db:retokenize', async () => {
