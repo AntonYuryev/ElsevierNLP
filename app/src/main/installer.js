@@ -16,9 +16,9 @@ const OUT_DIR   = path.join(APP_DIR, 'installer-out');
 const TEMPLATE  = 'medscan-template';
 const DUMP_NAME = 'dictionaries.nlpdb.gz';
 
-// ctx: { app, dialog, getStore, getMainWindow, dbBackup(opts), dbRestore(opts), deployDicts(opts), DEPLOY_FILE_MAP }
+// ctx: { app, dialog, getStore, getMainWindow, dbBackup(opts), dbRestore(opts), deployDicts(opts), listCartridgesIn(dir), DEPLOY_FILE_MAP }
 module.exports = function setupInstaller(ctx) {
-  const { app, ipcMain, dialog, getStore, getMainWindow, dbBackup, dbRestore, deployDicts, DEPLOY_FILE_MAP } = ctx;
+  const { app, ipcMain, dialog, getStore, getMainWindow, dbBackup, dbRestore, deployDicts, listCartridgesIn, DEPLOY_FILE_MAP } = ctx;
   const deployed = DEPLOY_FILE_MAP.map(m => String(m.file).toLowerCase());
   const DICT_DIRS = new Set(['msdata', 'xfdata', 'gsdata']);
 
@@ -100,6 +100,13 @@ module.exports = function setupInstaller(ctx) {
       if (!msi) throw new Error('electron-builder finished but no .msi file was created in ' + OUT_DIR);
       const msiPath = path.join(OUT_DIR, msi);
       const mb = (fs.statSync(msiPath).size / 1048576).toFixed(0);
+      // success: only the .msi is needed — remove the staging folder and the other build output (win-unpacked, builder-debug.yml ...); after a failure they stay for diagnosis
+      send(7, 'Removing the temporary build files…');
+      try { fs.rmSync(STAGE, { recursive: true, force: true }); } catch (e) { send(7, 'Could not remove ' + STAGE + ': ' + e.message); }
+      for (const f of fs.readdirSync(OUT_DIR)) {
+        if (f === msi) continue;
+        try { fs.rmSync(path.join(OUT_DIR, f), { recursive: true, force: true }); } catch (e) { send(7, 'Could not remove ' + f + ': ' + e.message); }
+      }
       send(7, `Installer ready: ${msiPath} (${mb} MB, ${Math.round((Date.now() - t0) / 60000)} min).`);
       try { shell.showItemInFolder(msiPath); } catch {}
       return { ok: true, path: msiPath, sizeMb: Number(mb) };
@@ -126,16 +133,42 @@ module.exports = function setupInstaller(ctx) {
     if (!app.isPackaged || store.get('installerSetupDone') || !fs.existsSync(template) || !fs.existsSync(dump)) return;
     const win = getMainWindow();
 
+    // free space: MEDSCAN (cartridges + the deployed dictionaries + the compiled batches: about 19 GB on the development PC) and the database (pg-data, about 11 GB there; it lives in the user's AppData)
+    const GB = 1024 ** 3, NEED_MEDSCAN = 20 * GB, NEED_DB = 12 * GB;
+    const freeOf = async (p) => {                                                                       // free bytes of the drive that holds p (the nearest existing parent), null when unknown
+      for (let d = path.resolve(p); ; d = path.dirname(d)) {
+        try { const st = await fs.promises.statfs(d); return Number(st.bavail) * Number(st.bsize); } catch { if (path.dirname(d) === d) return null; }
+      }
+    };
+    const spaceProblem = async (dir) => {
+      const dbDir = app.getPath('userData');
+      const a = await freeOf(dir), b = await freeOf(dbDir);
+      const root = (p) => path.parse(path.resolve(p)).root.toLowerCase();
+      const fmt = (x) => (x / GB).toFixed(1) + ' GB';
+      if (a === null || b === null) return '';                                                          // cannot be measured: do not block
+      if (root(dir) === root(dbDir)) return a < NEED_MEDSCAN + NEED_DB ? `Drive ${root(dir)}: ${fmt(a)} free, about ${fmt(NEED_MEDSCAN + NEED_DB)} needed (cartridges + database).` : '';
+      const out = [];
+      if (a < NEED_MEDSCAN) out.push(`${dir}: ${fmt(a)} free, about ${fmt(NEED_MEDSCAN)} needed for the cartridges.`);
+      if (b < NEED_DB) out.push(`${dbDir}: ${fmt(b)} free, about ${fmt(NEED_DB)} needed for the database.`);
+      return out.join('\n');
+    };
+
     // 1. where are the cartridges (MEDSCAN) to live?
     let target = path.join(path.dirname(process.execPath), 'MEDSCAN');
     for (;;) {
       const r = await dialog.showMessageBox(win, {
         type: 'question', title: 'NLPmanager setup', buttons: ['Use this folder', 'Choose another folder…', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
         message: 'Where should the Elsevier NLP installation (MEDSCAN: cartridges, dictionaries, patterns) be placed?',
-        detail: `${target}\n\nAbout 1-2 GB of disk space is needed. The dictionaries are restored, deployed and the patterns recompiled there (several minutes).`,
+        detail: `${target}\n\nAbout 20 GB of disk space is needed there (cartridges, deployed dictionaries, compiled patterns) and about 12 GB more for the database in ${app.getPath('userData')}. The dictionaries are restored, deployed and the patterns recompiled (several minutes).`,
       });
       if (r.response === 2) return;                                                                     // asked again at the next start
-      if (r.response === 0) break;
+      if (r.response === 0) {
+        const problem = await spaceProblem(target);
+        if (!problem) break;
+        const w = await dialog.showMessageBox(win, { type: 'warning', title: 'NLPmanager setup', buttons: ['Choose another folder…', 'Continue anyway', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true, message: 'There may not be enough free disk space.', detail: problem });
+        if (w.response === 2) return;
+        if (w.response === 1) break;
+      }
       const c = await dialog.showOpenDialog(win, { title: 'Folder for the Elsevier NLP installation (MEDSCAN)', defaultPath: target, properties: ['openDirectory', 'createDirectory'] });
       if (!c.canceled && c.filePaths[0]) target = c.filePaths[0];
     }
@@ -152,8 +185,7 @@ module.exports = function setupInstaller(ctx) {
       if (!rs.ok) throw new Error('Restore of the dictionaries failed: ' + (rs.error || 'unknown error'));
 
       pw.set('Deploying the dictionaries (export + compile into the cartridges) …');
-      const cartridges = fs.readdirSync(target).filter(n => n.toLowerCase().endsWith('.bin') && fs.statSync(path.join(target, n)).isDirectory())
-        .map(n => ({ name: n.replace(/\.bin$/i, ''), path: path.join(target, n) }));
+      const cartridges = listCartridgesIn(target);
       const dp = await deployDicts({ cartridges, medscanDir: target });
       if (!dp || !dp.ok) throw new Error('Deploy of the dictionaries failed: ' + ((dp && dp.error) || 'unknown error'));
 
