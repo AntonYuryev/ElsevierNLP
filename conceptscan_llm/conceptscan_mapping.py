@@ -161,6 +161,7 @@ CONNECTIVE_WORDS = ('subsequently meanwhile thereafter eventually next finally s
 CONNECTIVE_PHRASES = [p.split() for p in (
     'in turn', 'as a result', 'for this reason', 'on the other hand', 'by contrast', 'in addition', 'what is more', 'that is', 'in other words', 'for instance', 'for example',
     'in short', 'in brief', 'all in all', 'to summarize')]
+MODIFIER_PREPS = set(_PREP_DEFAULT)                                                  # the prepositions part of MODIFIER_STOP (the cartridge's $PREP once set_modifier_stop has read it)
 MODIFIER_STOP = set(_PREP_DEFAULT) | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS) | set(_RELATIVES) | set(CONNECTIVE_WORDS)
 
 
@@ -179,7 +180,7 @@ def _macro_words(text, name, depth=0):
 
 def set_modifier_stop(cart):
     """take the prepositions from $PREP of <cartridge>/grdata/DictionaryMacros.msgrep (the built-in list when there is none)"""
-    global MODIFIER_STOP
+    global MODIFIER_STOP, MODIFIER_PREPS
     preps = set(_PREP_DEFAULT)
     try:
         f = os.path.join(cart or '', 'grdata', 'DictionaryMacros.msgrep')
@@ -188,6 +189,7 @@ def set_modifier_stop(cart):
             if got: preps = got
     except Exception:
         pass
+    MODIFIER_PREPS = set(preps)
     MODIFIER_STOP = preps | set(_DETERMINERS) | set(_CONJ) | set(_ADVERBS) | set(_RELATIVES) | set(CONNECTIVE_WORDS)
 
 
