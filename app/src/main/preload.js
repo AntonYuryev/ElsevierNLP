@@ -145,6 +145,10 @@ contextBridge.exposeInMainWorld('api', {
     exportRnef:   (opts)     => ipcRenderer.invoke('rnef:exportRnef', opts),
   },
   // DB
+  installer: {
+    create:     ()   => ipcRenderer.invoke('installer:create'),
+    onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('installer:progress', h); return () => ipcRenderer.removeListener('installer:progress', h); },
+  },
   db: {
     query:      (sql, params) => ipcRenderer.invoke('db:query', sql, params),
     queryArray: (sql, params) => ipcRenderer.invoke('db:queryArray', sql, params),
