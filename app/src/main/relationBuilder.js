@@ -106,6 +106,40 @@ function getSession(cart, rel) {
   return sessions.get(k);
 }
 
+/** After a new pattern folder was registered (comp_/del_<prefix> in ttkconf.ini and .delta): `ttkconf recomppats` compiles only what the pat_* task lists, so $*_<prefix> must be in pat_* of EVERY ttkconf file.
+ *  A file with no pat_* of its own (a .delta that only adds commands) gets a copy of the list, else the entry would be lost the next time ttkconf.ini is rebuilt from the .delta (ini_install = inicat).
+ *  Throws when no ttkconf file has a pat_* task at all (the caller rolls back). */
+function ensurePatTask(sess, files, prefix) {
+  const item = `$*_${prefix}`;
+  const has = (t) => { const v = iniGet(t, 'tasks', 'pat_*'); return v !== null && v.split(',').map(x => x.trim()).includes(item); };
+  const withList = files.map(x => ({ f: x, t: readText(x) })).filter(x => iniGet(x.t, 'tasks', 'pat_*') !== null);
+  if (!withList.length) throw new Error('No ttkconf.ini / ttkconf.ini.delta has a pat_* task: "ttkconf recomppats" would not compile the new patterns.');
+  const list = iniGet(withList[0].t, 'tasks', 'pat_*');
+  for (const x of files.map(y => ({ f: y, t: readText(y) }))) {
+    if (has(x.t)) continue;
+    if (iniGet(x.t, 'tasks', 'pat_*') !== null) { sess.write(x.f, iniReplaceKey(x.t, 'tasks', 'pat_*', (v) => v.replace(/(,\$\*_prgl)?\s*$/, (m) => `,${item}${m}`))); continue; }
+    const v = list.split(',').map(y => y.trim()).includes(item) ? list : list.replace(/(,\$\*_prgl)?\s*$/, (m) => `,${item}${m}`);
+    sess.write(x.f, iniAppend(x.t, 'tasks', [`pat_*${x.f.endsWith('.delta') ? ' = ' : '='}${v}`]));
+  }
+}
+
+/** Pattern folders the pipeline runs (allpats of locscan.ini) that `ttkconf recomppats` would NOT rebuild: no comp_ command for the folder in ttkconf.ini, or its command is not in the pat_* task.
+ *  → [{ folder, problem }] (empty = every folder of allpats is covered) */
+function patternRegistrationGaps(cartPath) {
+  const tasks = new Set();
+  for (const f of ['ttkconf.ini', 'ttkconf.ini.delta'].map(x => path.join(cartPath, x)).filter(exists)) {
+    const v = iniGet(readText(f), 'tasks', 'pat_*');
+    if (v) for (const x of v.split(',')) tasks.add(x.trim().replace(/^\$\*_/, '').toLowerCase());
+  }
+  const cmds = compileCommands(cartPath), gaps = [];
+  for (const dir of pipelineDirs(cartPath)) {
+    const c = cmds.get(dir);
+    if (!c) gaps.push({ folder: dir, problem: 'no comp_ command for this folder in ttkconf.ini' });
+    else if (!tasks.has(String(c.prefix).toLowerCase())) gaps.push({ folder: dir, prefix: c.prefix, problem: `comp_${c.prefix} is not in the pat_* task of ttkconf.ini` });
+  }
+  return gaps;
+}
+
 // ───────────────────────────── text scanning helpers ─────────────────────────────
 /** Blank out comments (keeps every index/line/column intact). Handles "…" strings and short '…' literals. */
 function stripComments(text) {
@@ -1452,43 +1486,77 @@ async function compileFolder(cartPath, relDir, opts = {}) {
 }
 
 /**
- * "Recompile": every pattern folder (every ttkconf comp_<prefix> command that builds a .grbatch from a folder under grdata) of every given cartridge is rebuilt, several at once.
- * (needed after DictionaryMacros.msgrep changed.) The jobs of all cartridges go into one pool of `concurrency` workers — ttkconf / msgrep runs of different folders do not interfere.
+ * "Recompile": runs `ttkconf recomppats` (the instructions are in ttkconf.ini, locscan.ini is not read) in every given cartridge, several cartridges at once.
+ * (needed after DictionaryMacros.msgrep changed, and after installing a cartridge without compiled batches.) One task per cartridge.
  * progress({ type: 'plan' | 'start' | 'done', … }); cancel.cancelled stops new jobs from starting. New (unregistered) folders are not touched.
  * → { ok, total, done, failed, cancelled, seconds, results: [{ cartridge, prefix, batch, ok, message }] }
  */
 async function recompileAll(cartPaths, { concurrency, progress = () => {}, cancel = {}, dryRun = false } = {}) {
+  // one task per cartridge: `ttkconf recomppats` (all instructions are in the cartridge's ttkconf.ini; locscan.ini is not needed)
   const os = require('os');
+  const { spawn } = require('child_process');
   const n = Math.max(1, Math.min(12, concurrency || Math.max(2, os.cpus().length - 1)));
-  const tasks = [], skipped = [];
+  const tasks = [], skipped = [], fixedGaps = [];
   for (const cartPath of cartPaths) {
     const cart = path.basename(cartPath);
-    try {
-      if (!exists(path.join(cartPath, 'grdata'))) continue;
-      const exe = path.join(cartPath, 'ttkconf.exe');
-      if (!exists(exe)) { skipped.push({ cartridge: cart, reason: 'no ttkconf.exe' }); continue; }
-      const plan = await compileFolder(cartPath, 'grdata', { dryRun: true });
-      for (const j of plan.plan) tasks.push({ cartPath, cart, exe, job: { prefix: j.prefix, batch: j.batch, folders: j.folders } });
-    } catch (e) { if (!/nothing to compile/.test(e.message)) skipped.push({ cartridge: cart, reason: e.message }); }
+    const exe = path.join(cartPath, process.platform === 'win32' ? 'ttkconf.exe' : 'ttkconf');
+    if (!exists(exe)) { skipped.push({ cartridge: cart, reason: 'no ttkconf.exe' }); continue; }
+    if (!exists(path.join(cartPath, 'ttkconf.ini'))) { skipped.push({ cartridge: cart, reason: 'no ttkconf.ini' }); continue; }
+    let gaps = []; try { gaps = patternRegistrationGaps(cartPath); } catch { }
+    // a folder with a comp_ command that only the pat_* task lacks (a registration that stopped half way): put it into pat_* (the old ini files are kept in _relation_backups) so recomppats rebuilds it
+    if (!dryRun) {
+      const fixable = gaps.filter(g => g.prefix);
+      if (fixable.length) {
+        const files = ['ttkconf.ini', 'ttkconf.ini.delta'].map(x => path.join(cartPath, x)).filter(exists);
+        const sess = getSession(cartPath, 'repair_pat_tasks');
+        try { for (const g of fixable) ensurePatTask(sess, files, g.prefix); sessions.delete(`${cartPath}|repair_pat_tasks`); gaps = patternRegistrationGaps(cartPath); fixedGaps.push(...fixable.map(g => ({ cartridge: cart, folder: g.folder, prefix: g.prefix }))); }
+        catch (e) { sess.rollback(); sessions.delete(`${cartPath}|repair_pat_tasks`); }
+      }
+    }
+    // rescan / reglue patterns (Epigenetics, GeneticVariant ...) have their own tasks: recomprspats / recomprgpats
+    const ttk = ['ttkconf.ini', 'ttkconf.ini.delta'].map(x => path.join(cartPath, x)).filter(exists).map(readText);
+    const cmds = ['recomppats', ...['recomprspats', 'recomprgpats'].filter(k => ttk.some(t => iniGet(t, 'tasks', k) !== null))];
+    tasks.push({ cartPath, cart, exe, cmds, gaps });
   }
-  if (dryRun) { const by = {}; for (const t of tasks) by[t.cart] = (by[t.cart] || 0) + 1; return { total: tasks.length, byCartridge: by, skipped, concurrency: n }; }
+  if (dryRun) { const by = {}; for (const t of tasks) by[t.cart] = 1; return { total: tasks.length, byCartridge: by, skipped, concurrency: n }; }
   const results = [];
   const t0 = Date.now();
-  progress({ type: 'plan', total: tasks.length, concurrency: n, cartridges: [...new Set(tasks.map(t => t.cart))], skipped });
+  progress({ type: 'plan', total: tasks.length, concurrency: n, cartridges: tasks.map(t => t.cart), skipped });
   let next = 0, done = 0;
+  const runCmd = (t, cmd) => new Promise((resolve) => {
+    const logFile = path.join(os.tmpdir(), `nlpm_${cmd}_${t.cart}_${Date.now()}.log`);
+    let out = '';
+    // through the shell, like the dictionary compile: stdin closed, stderr to a file
+    const proc = spawn(`"${t.exe}" ${cmd} 2>"${logFile}"`, { shell: true, cwd: t.cartPath, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    proc.stdout.on('data', d => { out = (out + d.toString()).slice(-2000); });
+    proc.on('error', e => resolve({ ok: false, message: e.message }));
+    proc.on('close', code => {
+      let err = ''; try { err = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); fs.rmSync(logFile, { force: true }); } catch { }
+      resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ': ' + err : '')) });
+    });
+    if (cancel) cancel.kill = () => { try { proc.kill(); } catch { } };
+  });
+  const runOne = async (t) => {
+    let ok = true; const msgs = [];
+    for (const cmd of t.cmds) { const r = await runCmd(t, cmd); ok = ok && r.ok; if (!r.ok) msgs.push(r.message); if (!r.ok || cancel.cancelled) break; }
+    if (t.gaps.length) msgs.push('WARNING: not rebuilt by ttkconf (not registered in ttkconf.ini): ' + t.gaps.map(g => g.folder + ' (' + g.problem + ')').join('; '));
+    const fixed = fixedGaps.filter(g => g.cartridge === t.cart);
+    if (fixed.length) msgs.unshift('added to the pat_* task of ttkconf.ini: ' + fixed.map(g => 'comp_' + g.prefix).join(', '));
+    return { ok, message: msgs.join(' | ') || t.cmds.join(' + ') + ' done' };
+  };
   const worker = async () => {
     while (!cancel.cancelled) {
       const t = tasks[next++];
       if (!t) return;
-      progress({ type: 'start', cartridge: t.cart, prefix: t.job.prefix, batch: t.job.batch });
-      const r = await compileJob(t.cartPath, t.exe, t.job);
-      const rec = { cartridge: t.cart, prefix: r.prefix, batch: r.batch, ok: r.ok, message: r.message };
+      progress({ type: 'start', cartridge: t.cart, prefix: 'recomppats', batch: 'recomppats' });
+      const r = await runOne(t);
+      const rec = { cartridge: t.cart, prefix: 'recomppats', batch: 'recomppats', ok: r.ok, message: r.message };
       results.push(rec);
       progress({ type: 'done', ...rec, done: ++done, total: tasks.length });
     }
   };
   await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, worker));
-  return { ok: results.every(r => r.ok) && !cancel.cancelled, total: tasks.length, done, failed: results.filter(r => !r.ok).length, cancelled: !!cancel.cancelled, skipped, seconds: Math.round((Date.now() - t0) / 100) / 10, results };
+  return { ok: results.every(r => r.ok) && !cancel.cancelled, total: tasks.length, done, failed: results.filter(r => !r.ok).length, cancelled: !!cancel.cancelled, skipped, gaps: tasks.flatMap(t => t.gaps.map(g => ({ cartridge: t.cart, ...g }))), seconds: Math.round((Date.now() - t0) / 100) / 10, results };
 }
 
 /** Rebuild the batch of one compile job { prefix, batch, folders }: the old .grbatch is set aside (ttkconf refuses to build over it) and put back when the compile fails. → the job with { ok, message } */
@@ -1554,6 +1622,7 @@ async function registerAndCompileFolder(cartPath, nf, ttkExe) {
       t = iniReplaceKey(t, 'tasks', 'pat_*', (v) => (v.includes(`$*_${prefix}`) ? v : v.replace(/(,\$\*_prgl)?\s*$/, (m) => `,$*_${prefix}${m}`)));
       sess.write(f, t);
     }
+    ensurePatTask(sess, ttkFiles, prefix);
     const batchFile = path.join(cartPath, batch + '.grbatch');
     const logFile = path.join(require('os').tmpdir(), `nlpm_comp_${prefix}_${Date.now()}.log`);
     const r = await run(`"${ttkExe}" comp_${prefix} 2>"${logFile}"`, cartPath);
@@ -2365,6 +2434,8 @@ async function compileRelation(cartPath, opts) {
     t = iniReplaceKey(t, 'tasks', 'pat_*',(v) => (v.includes(`$*_${prefix}`) ? v : v.replace(/(,\$\*_prgl)?\s*$/, (m) => `,$*_${prefix}${m}`)));
     sess.write(f, t);
   }
+  try { ensurePatTask(sess, [path.join(cartPath, 'ttkconf.ini'), path.join(cartPath, 'ttkconf.ini.delta')].filter(exists), prefix); }
+  catch (e) { sess.rollback(); sessions.delete(`${cartPath}|${rel}`); return { ok: false, log, error: e.message + ' All changes were rolled back.' }; }
 
   // FR 6.1 / 6.3 — compile
   const del = await run(`"${ttkExe}" del_${prefix}`, cartPath);
@@ -2651,4 +2722,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
