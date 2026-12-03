@@ -1,0 +1,175 @@
+'use strict';
+// "Create installer" (Database screen) and the first-start setup of an installed copy.
+//
+// Create installer (development machine):  database backup (dictionaries.nlpdb.gz) + the cartridges of the MEDSCAN folder WITHOUT the deployed
+//   dictionary files (msdata/xfdata/gsdata dictionaries) and WITHOUT any compiled *batch file (.grbatch .rgbatch .rsbatch .msbatch .xrbatch .cobatch) + the app  ->  one .msi (electron-builder, WiX).
+// First start of the installed app:  the user chooses the MEDSCAN folder (default: MEDSCAN inside the installation folder), the cartridges are copied there,
+//   the dictionaries are restored from the backup into the (empty, embedded) database and deployed (exported + compiled) into the cartridges.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { BrowserWindow, shell } = require('electron');
+
+const APP_DIR   = path.join(__dirname, '..', '..');                 // C:\NLPmanager\app
+const STAGE     = path.join(APP_DIR, 'installer-build');
+const OUT_DIR   = path.join(APP_DIR, 'installer-out');
+const TEMPLATE  = 'medscan-template';
+const DUMP_NAME = 'dictionaries.nlpdb.gz';
+
+// ctx: { app, dialog, getStore, getMainWindow, dbBackup(opts), dbRestore(opts), deployDicts(opts), DEPLOY_FILE_MAP }
+module.exports = function setupInstaller(ctx) {
+  const { app, ipcMain, dialog, getStore, getMainWindow, dbBackup, dbRestore, deployDicts, DEPLOY_FILE_MAP } = ctx;
+  const deployed = DEPLOY_FILE_MAP.map(m => String(m.file).toLowerCase());
+  const DICT_DIRS = new Set(['msdata', 'xfdata', 'gsdata']);
+
+  // a file the deploy step writes again (dictionary export) or compiles from the exported dictionaries
+  const isDeployedFile = (p) => {
+    const b = path.basename(p).toLowerCase();
+    if (/batch$/.test(b)) return true;                                                           // every compiled batch (.grbatch .rgbatch .rsbatch .msbatch .xrbatch .cobatch): rebuilt by Recompile All / Deploy
+    if (!DICT_DIRS.has(path.basename(path.dirname(p)).toLowerCase())) return false;
+    return deployed.some(f => b === f || b.endsWith('.' + f));                                    // <Organism>.curNames.tab.e, xwords.tab ...
+  };
+  const copyFilter = (root) => (src) => {
+    const rel = path.relative(root, src);
+    if (!rel) return true;
+    const top = rel.split(path.sep)[0], b = path.basename(src);
+    if (top.toLowerCase() === 'dictionarybackup' || /^_(tmp|restore)/i.test(top) || b.toLowerCase() === '_relation_backups') return false;
+    if (/^dict_compile_errors/i.test(b) || /^comp_.*\.log$/i.test(b) || / - copy(\.|$)/i.test(b)) return false;
+    let st; try { st = fs.statSync(src); } catch { return false; }
+    return st.isDirectory() || !isDeployedFile(src);
+  };
+
+  const run = (cmd, args, cwd, onLine) => new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { cwd, shell: true, windowsHide: true });
+    const feed = (d) => String(d).split(/\r?\n/).forEach(l => { if (l.trim()) onLine(l); });
+    p.stdout.on('data', feed); p.stderr.on('data', feed);
+    p.on('error', reject);
+    p.on('close', code => code === 0 ? resolve() : reject(new Error(`${cmd} ${args[0] || ''} exited with code ${code}`)));
+  });
+
+  // ── Create installer ───────────────────────────────────────────────────────────────────────
+  let creating = false;
+  ipcMain.handle('installer:create', async () => {
+    const win = getMainWindow();
+    const send = (step, msg) => { try { win.webContents.send('installer:progress', { step, msg }); } catch {} };
+    if (creating) return { ok: false, error: 'An installer is already being created.' };
+    if (app.isPackaged) return { ok: false, error: 'The installer can be created only from the development copy of the app (it needs the sources and electron-builder).' };
+    const medscanDir = getStore().get('medscanDir');
+    if (!medscanDir || !fs.existsSync(medscanDir)) return { ok: false, error: 'The Elsevier NLP (MEDSCAN) folder is not configured (Settings → Elsevier).' };
+    creating = true;
+    const t0 = Date.now();
+    try {
+      send(1, 'Cleaning the staging folder…');
+      fs.rmSync(STAGE, { recursive: true, force: true });
+      fs.mkdirSync(STAGE, { recursive: true });
+
+      send(2, 'Backing up the database (dictionaries)…');
+      const bk = await dbBackup({ outPath: path.join(STAGE, DUMP_NAME) });
+      if (!bk.ok) throw new Error('Database backup failed: ' + (bk.error || 'unknown error'));
+      send(2, `Database backup done: ${(fs.statSync(path.join(STAGE, DUMP_NAME)).size / 1048576).toFixed(0)} MB, ${Number(bk.totalRows || 0).toLocaleString()} rows.`);
+
+      send(3, 'Copying the cartridges without the deployed dictionaries (msdata / xfdata stay empty)…');
+      await fs.promises.cp(medscanDir, path.join(STAGE, TEMPLATE), { recursive: true, filter: copyFilter(medscanDir) });
+
+      send(4, 'Building the screens (vite build)…');
+      await run('npx', ['vite', 'build'], APP_DIR, l => send(4, l));
+
+      send(5, 'Writing the installer configuration…');
+      const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8'));
+      const b = JSON.parse(JSON.stringify(pkg.build || {}));
+      b.directories = { output: 'installer-out' };
+      b.files = [...(b.files || []), 'dist/renderer/**/*', '!installer-build/**', '!installer-out/**'];
+      b.extraResources = [
+        ...(b.extraResources || []),
+        { from: 'db', to: 'db' },                                                                    // schema.sql is read from resources\db
+        { from: `installer-build/${TEMPLATE}`, to: TEMPLATE },
+        { from: `installer-build/${DUMP_NAME}`, to: `installer/${DUMP_NAME}` },
+      ];
+      b.win = { target: [{ target: 'msi', arch: ['x64'] }] };
+      b.msi = { oneClick: false, perMachine: false, runAfterFinish: true };                          // per user: the app can write next to itself (MEDSCAN, caches)
+      const electronDist = path.join(APP_DIR, 'node_modules', 'electron', 'dist');
+      if (fs.existsSync(electronDist)) b.electronDist = electronDist;                                // no download of Electron
+      fs.writeFileSync(path.join(STAGE, 'builder.json'), JSON.stringify(b, null, 2));
+
+      send(6, 'Building the MSI (electron-builder + WiX; the first run downloads WiX) …');
+      fs.rmSync(OUT_DIR, { recursive: true, force: true });
+      await run('npx', ['electron-builder', '--win', 'msi', '--x64', '--config', path.join('installer-build', 'builder.json')], APP_DIR, l => send(6, l));
+
+      const msi = fs.existsSync(OUT_DIR) ? fs.readdirSync(OUT_DIR).find(f => f.toLowerCase().endsWith('.msi')) : null;
+      if (!msi) throw new Error('electron-builder finished but no .msi file was created in ' + OUT_DIR);
+      const msiPath = path.join(OUT_DIR, msi);
+      const mb = (fs.statSync(msiPath).size / 1048576).toFixed(0);
+      send(7, `Installer ready: ${msiPath} (${mb} MB, ${Math.round((Date.now() - t0) / 60000)} min).`);
+      try { shell.showItemInFolder(msiPath); } catch {}
+      return { ok: true, path: msiPath, sizeMb: Number(mb) };
+    } catch (e) {
+      send(0, 'ERROR: ' + e.message);
+      return { ok: false, error: e.message };
+    } finally {
+      creating = false;
+    }
+  });
+
+  // ── First start of an installed copy ───────────────────────────────────────────────────────
+  function progressWindow() {
+    const w = new BrowserWindow({ width: 560, height: 190, resizable: false, minimizable: false, maximizable: false, closable: false, autoHideMenuBar: true, title: 'NLPmanager setup', webPreferences: { sandbox: true } });
+    w.setMenuBarVisibility(false);
+    w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<body style="font:14px Segoe UI,sans-serif;margin:24px;background:#1b1b2b;color:#ddd"><h3 style="margin:0 0 14px">Setting up NLPmanager</h3><div id="t">Starting…</div><div style="margin-top:14px;color:#999;font-size:12px">This takes several minutes. Please keep the app open.</div></body>'));
+    return { set: (t) => { try { w.webContents.executeJavaScript(`document.getElementById('t').textContent=${JSON.stringify(t)}`); } catch {} }, close: () => { try { w.setClosable(true); w.destroy(); } catch {} } };
+  }
+
+  async function firstRun() {
+    const template = path.join(process.resourcesPath || '', TEMPLATE);
+    const dump = path.join(process.resourcesPath || '', 'installer', DUMP_NAME);
+    const store = getStore();
+    if (!app.isPackaged || store.get('installerSetupDone') || !fs.existsSync(template) || !fs.existsSync(dump)) return;
+    const win = getMainWindow();
+
+    // 1. where are the cartridges (MEDSCAN) to live?
+    let target = path.join(path.dirname(process.execPath), 'MEDSCAN');
+    for (;;) {
+      const r = await dialog.showMessageBox(win, {
+        type: 'question', title: 'NLPmanager setup', buttons: ['Use this folder', 'Choose another folder…', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+        message: 'Where should the Elsevier NLP installation (MEDSCAN: cartridges, dictionaries, patterns) be placed?',
+        detail: `${target}\n\nAbout 1-2 GB of disk space is needed. The dictionaries are restored, deployed and the patterns recompiled there (several minutes).`,
+      });
+      if (r.response === 2) return;                                                                     // asked again at the next start
+      if (r.response === 0) break;
+      const c = await dialog.showOpenDialog(win, { title: 'Folder for the Elsevier NLP installation (MEDSCAN)', defaultPath: target, properties: ['openDirectory', 'createDirectory'] });
+      if (!c.canceled && c.filePaths[0]) target = c.filePaths[0];
+    }
+
+    const pw = progressWindow();
+    try {
+      pw.set('Copying the cartridges to ' + target + ' …');
+      fs.mkdirSync(target, { recursive: true });
+      await fs.promises.cp(template, target, { recursive: true, force: false, errorOnExist: false });
+      store.set('medscanDir', target);
+
+      pw.set('Restoring the dictionaries into the database …');
+      const rs = await dbRestore({ filePath: dump });
+      if (!rs.ok) throw new Error('Restore of the dictionaries failed: ' + (rs.error || 'unknown error'));
+
+      pw.set('Deploying the dictionaries (export + compile into the cartridges) …');
+      const cartridges = fs.readdirSync(target).filter(n => n.toLowerCase().endsWith('.bin') && fs.statSync(path.join(target, n)).isDirectory())
+        .map(n => ({ name: n.replace(/\.bin$/i, ''), path: path.join(target, n) }));
+      const dp = await deployDicts({ cartridges, medscanDir: target });
+      if (!dp || !dp.ok) throw new Error('Deploy of the dictionaries failed: ' + ((dp && dp.error) || 'unknown error'));
+
+      pw.set('Compiling the patterns (Recompile All) …');
+      const rc = await require('./relationBuilder').recompileAll(cartridges.map(c => c.path), {
+        progress: (p) => { if (p && p.type === 'done') pw.set(`Compiling the patterns (Recompile All): ${p.done || ''} of ${p.total || ''} …`); },
+      });
+      if (!rc.ok) throw new Error(`Recompile All: ${rc.failed} of ${rc.total} pattern batches failed (${(rc.results || []).filter(x => !x.ok).slice(0, 3).map(x => `${x.cartridge}/${x.batch}: ${x.message}`).join('; ')})`);
+
+      store.set('installerSetupDone', true);
+      pw.close();
+      await dialog.showMessageBox(win, { type: 'info', title: 'NLPmanager setup', message: 'Setup finished.', detail: `Cartridges: ${target}\nOpen Settings → Elsevier to enter your license key.` });
+    } catch (e) {
+      pw.close();
+      await dialog.showMessageBox(win, { type: 'error', title: 'NLPmanager setup', message: 'Setup did not finish.', detail: `${e.message}\n\nIt will be offered again at the next start.` });
+    }
+  }
+
+  return { firstRun };
+};
