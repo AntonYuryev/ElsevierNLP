@@ -1,7 +1,8 @@
 {
   "name": "nlpmanager",
   "version": "1.0.0",
-  "description": "Desktop UI for MedScan NLP management",
+  "description": "Desktop UI for Elsevier NLP management",
+  "author": "Elsevier",
   "main": "src/main/main.js",
   "scripts": {
     "start:built": "node scripts/start-built.js",
