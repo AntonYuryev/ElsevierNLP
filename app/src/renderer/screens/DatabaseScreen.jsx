@@ -1081,6 +1081,40 @@ export default function DatabaseScreen({ onEditRecord }) {
         <DbExport />
       </div>
 
+      <CreateInstaller />
+
     </div>
   );
 }
+
+// ── Create installer: one .msi with the app, the cartridges (empty msdata / xfdata) and a backup of the database ──
+function CreateInstaller() {
+  const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState([]);
+  const [result, setResult] = useState(null);
+  const logRef = useRef(null);
+  useEffect(() => window.api.installer.onProgress(({ step, msg }) => {
+    setLines(l => [...l.slice(-300), step ? `[${step}/7] ${msg}` : msg]);
+  }), []);
+  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [lines]);
+  const create = async () => {
+    if (!window.confirm('Create the installer?\n\nThis backs up the database, copies the cartridges (without the deployed dictionaries) and builds the .msi. It takes several minutes, the first time longer (WiX is downloaded).')) return;
+    setBusy(true); setResult(null); setLines([]);
+    const r = await window.api.installer.create();
+    setResult(r); setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <div className="card-header">Create installer</div>
+      <div className="text-xs text-muted" style={{ marginBottom: 8 }}>
+        Packs the app, conceptscan_llm, an empty embedded database, the Elsevier NLP cartridges (MEDSCAN, with empty msdata / xfdata) and a backup of the current dictionaries into one <strong>.msi</strong>.
+        At the first start on the other computer the user picks the MEDSCAN folder (default: MEDSCAN inside the installation folder); the dictionaries are then restored from the backup and deployed, and the patterns are recompiled (no compiled *batch file is packed).
+      </div>
+      <button className="btn btn-primary" onClick={create} disabled={busy}>{busy ? 'Creating installer…' : '📦 Create installer'}</button>
+      {lines.length > 0 && <pre ref={logRef} style={{ marginTop: 8, maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--bg-input, #111)', padding: 8, whiteSpace: 'pre-wrap' }}>{lines.join('\n')}</pre>}
+      {result && result.ok && <div className="alert alert-success" style={{ marginTop: 8, marginBottom: 0 }}>Installer created: {result.path} ({result.sizeMb} MB)</div>}
+      {result && !result.ok && <div className="alert alert-danger" style={{ marginTop: 8, marginBottom: 0 }}>{result.error}</div>}
+    </div>
+  );
+}
+
