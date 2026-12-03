@@ -85,8 +85,9 @@ module.exports = function setupInstaller(ctx) {
         { from: `installer-build/${TEMPLATE}`, to: TEMPLATE },
         { from: `installer-build/${DUMP_NAME}`, to: `installer/${DUMP_NAME}` },
       ];
-      b.win = { target: [{ target: 'msi', arch: ['x64'] }] };
-      b.msi = { oneClick: false, perMachine: false, runAfterFinish: true };                          // per user: the app can write next to itself (MEDSCAN, caches)
+      b.win = { target: [{ target: 'msi', arch: ['x64'] }], icon: 'build/icon.ico' };                // the MSI template needs an icon (WiX LGHT0094 'Icon:...exe' without one)
+      b.msi = { oneClick: false, perMachine: false, runAfterFinish: true };
+      b.appId = b.appId || 'com.elsevier.nlpmanager';                          // per user: the app can write next to itself (MEDSCAN, caches)
       const electronDist = path.join(APP_DIR, 'node_modules', 'electron', 'dist');
       if (fs.existsSync(electronDist)) b.electronDist = electronDist;                                // no download of Electron
       fs.writeFileSync(path.join(STAGE, 'builder.json'), JSON.stringify(b, null, 2));
