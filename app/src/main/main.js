@@ -326,7 +326,7 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   // Create installer (Database screen) + first-start setup of an installed copy (installer.js); the Impl functions are the handlers without their dialogs
-  const installerSetup = require('./installer')({ app, ipcMain, dialog, getStore, getMainWindow: () => mainWindow, dbBackup: dbBackupImpl, dbRestore: dbRestoreImpl, deployDicts: deployDictsImpl, DEPLOY_FILE_MAP });
+  const installerSetup = require('./installer')({ app, ipcMain, dialog, getStore, getMainWindow: () => mainWindow, dbBackup: dbBackupImpl, dbRestore: dbRestoreImpl, deployDicts: deployDictsImpl, listCartridgesIn, DEPLOY_FILE_MAP });
   try {
     await startEmbeddedPostgres();
     // Apply schema (idempotent — CREATE TABLE IF NOT EXISTS) and ensure
@@ -1280,16 +1280,16 @@ ipcMain.handle('sdxml:convert', async (event, { inputDir, outputPath, recursive 
 const cartName = (dirName) => dirName.replace(/\.bin$/i, '');
 
 // ── Cartridge discovery ──────────────────────────────────────────────────────
-ipcMain.handle('medscan:listCartridges', () => {
-  const s = getStore();
-  const medscanDir = s.get('medscanDir');
+// the cartridges ([{ name, path }]) of a MEDSCAN folder: its *.bin sub-folders (also used by the installer's first-start setup)
+function listCartridgesIn(medscanDir) {
   if (!medscanDir) return [];
   try {
     return fs.readdirSync(medscanDir)
       .filter(name => name.endsWith('.bin') && fs.statSync(path.join(medscanDir, name)).isDirectory())
       .map(name => ({ name: cartName(name), path: path.join(medscanDir, name) }));
   } catch { return []; }
-});
+}
+ipcMain.handle('medscan:listCartridges', () => listCartridgesIn(getStore().get('medscanDir')));
 
 // ── NLP Run ──────────────────────────────────────────────────────────────────
 const activeRuns = new Map();
