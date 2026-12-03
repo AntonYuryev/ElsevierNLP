@@ -41,8 +41,8 @@ export default function PatternEditorScreen() {
     let plan;
     try { const r = await window.api.relation.recompilePlan({ cartPaths }); if (r.ok === false) throw new Error(r.error); plan = r.plan; }
     catch (e) { setRecomp({ error: e.message, finished: true }); return; }
-    if (!plan.total) { setRecomp({ error: 'No pattern folders with a compile command found.', finished: true }); return; }
-    if (!window.confirm('Recompile ' + plan.total + ' pattern batches ' + (only ? 'of ' + only.name : 'in ' + Object.keys(plan.byCartridge).length + ' cartridges') + ' (' + plan.concurrency + ' at a time)?\n\nUse this after DictionaryMacros.msgrep (or another shared macro file) changed. The old .grbatch files are replaced one by one; one that fails to compile is kept. It can take several minutes.')) return;
+    if (!plan.total) { setRecomp({ error: 'No cartridge with ttkconf.exe and ttkconf.ini found.', finished: true }); return; }
+    if (!window.confirm('Run ttkconf recomppats ' + (only ? 'in ' + only.name : 'in ' + plan.total + ' cartridges') + ' (' + plan.concurrency + ' at a time)?\n\nUse this after DictionaryMacros.msgrep (or another shared macro file) changed. The old .grbatch files are replaced one by one; one that fails to compile is kept. It can take several minutes.')) return;
     setRecomp({ total: plan.total, done: 0, failed: 0, running: [], concurrency: plan.concurrency, label: only ? only.name : '' });
     const off = window.api.relation.onRecompileProgress((p) => {
       if (p.type === 'plan') setRecomp(r => r && { ...r, startedAt: Date.now() });
