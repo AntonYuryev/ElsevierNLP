@@ -1311,8 +1311,8 @@ function ensureMacroIncludes(cartPath, { file, text }) {
   const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   const closure = new Set();
   for (const m of t.matchAll(/#include\s+"([^"]+)"/g)) closureOf(idx, path.resolve(dir, m[1]), closure);
-  for (const f of idx.files) {                                                    // a file of this folder that includes this one (the Rules file): what it includes is seen as well
-    if (!same(path.dirname(f), dir) || same(f, abs)) continue;
+  for (const f of idx.files) {                                                    // a file anywhere in the cartridge that includes this one, directly or through others (the Rules file - it may be in a subfolder: biomarkers\cs1\Rules.msgrep includes ..\All_patterns.msgrep): what it includes is seen as well; including it again would redefine the macros
+    if (same(f, abs)) continue;
     const reach = closureOf(idx, f);
     if ([...reach].some(x => same(x, abs))) for (const x of reach) closure.add(x);
   }
