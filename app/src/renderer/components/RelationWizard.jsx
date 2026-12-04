@@ -84,6 +84,7 @@ export default function RelationWizard({ cartridges, initialCartridge, suggest, 
   };
   const [viewExisting, setViewExisting] = useState(false);  // dialog: the existing pattern that already extracts the relation
   const [setView, setSetView] = useState(null);     // read-only view of the chosen existing set: { set, ruleFile, setFile, frame, patterns } | { error }
+  const [setViewSeq, setSetViewSeq] = useState(0);     // counts the presses of "View patterns": the view is remounted each time, so it comes to the front again (a dialog takes its stacking order when it appears; clicking another dialog afterwards - the Suggest pattern one - had put it behind)
   const [error, setError] = useState(null);
   const [finished, setFinished] = useState(false);
   const [frameWarn, setFrameWarn] = useState(null);     // { missing, others } — node types not IsFrame in this cartridge
@@ -551,7 +552,7 @@ export default function RelationWizard({ cartridges, initialCartridge, suggest, 
                 )}
                 {placed && (
                   <div className="text-xs" style={{ marginTop: 5, color: 'var(--text-muted)' }}>
-                    The pattern is appended (“|”) to <code>&amp;{placed.set}</code> in <code>{placed.setFile}</code>; its rule is in <code>{placed.ruleFile}</code> and the folder is compiled by <code>comp_{placed.prefix}</code>. <button type="button" className="btn btn-sm" style={{ marginLeft: 4, padding: '1px 8px' }} onClick={async () => { const r = await api.viewSet({ cartPath, name, id: placed.id }); setSetView(r.ok ? r.view : { error: r.error }); }}>View patterns</button>
+                    The pattern is appended (“|”) to <code>&amp;{placed.set}</code> in <code>{placed.setFile}</code>; its rule is in <code>{placed.ruleFile}</code> and the folder is compiled by <code>comp_{placed.prefix}</code>. <button type="button" className="btn btn-sm" style={{ marginLeft: 4, padding: '1px 8px' }} onClick={async () => { const r = await api.viewSet({ cartPath, name, id: placed.id }); setSetView(r.ok ? r.view : { error: r.error }); setSetViewSeq(n => n + 1); }}>View/Edit patterns</button>
                     {(() => {
                       const { addR, addT, swap: sw } = frameFit(placed, regs, tgts, directional);
                       return (addR.length + addT.length) > 0
@@ -768,7 +769,7 @@ export default function RelationWizard({ cartridges, initialCartridge, suggest, 
     {findMacro && <FindMacroDialog api={api} cartPath={cartPath} onInsert={insertAtCursor} onClose={() => setFindMacro(false)} />}
     {viewExisting && suggest?.existing && <UsedPatternsDialog res={suggest.existing} cartPath={cartPath} names={{ regNames: suggest.regNames, tgtNames: suggest.tgtNames }} title="Existing pattern that already extracts this relation (read-only)" onClose={() => setViewExisting(false)} />}
     {setView && (
-      <FloatingDialog title={setView.error ? 'View patterns' : '&' + setView.set + ' — frame and patterns (read-only)'} width={820} dock="left">
+      <FloatingDialog key={setViewSeq} title={setView.error ? 'View/Edit patterns' : '&' + setView.set + ' — frame and patterns (read-only)'} width={820} dock="left">
         <div style={{ padding: 12, fontSize: 12 }}>
           {setView.error ? <div className="text-danger">{setView.error}</div> : <>
             <div className="text-xs text-muted" style={{ marginBottom: 3 }}>CONTROL frame — <code>{setView.ruleFile}</code></div>
