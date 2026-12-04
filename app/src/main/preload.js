@@ -197,6 +197,7 @@ contextBridge.exposeInMainWorld('api', {
     ensureIncludes: (a) => ipcRenderer.invoke('relation:ensureIncludes', a),
     checkFile: (a) => ipcRenderer.invoke('relation:checkFile', a),
     findSetDefs: (a) => ipcRenderer.invoke('relation:findSetDefs', a),
+    changedSets: (a) => ipcRenderer.invoke('relation:changedSets', a),
     compileFolder: (a) => ipcRenderer.invoke('relation:compileFolder', a),
     testPattern: (a) => ipcRenderer.invoke('relation:testPattern', a),
     otherCartridges: (a) => ipcRenderer.invoke('relation:otherCartridges', a),
