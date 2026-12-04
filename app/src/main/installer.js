@@ -2,7 +2,7 @@
 // "Create installer" (Database screen) and the first-start setup of an installed copy.
 //
 // Create installer (development machine):  database backup (dictionaries.nlpdb.gz) + the cartridges of the MEDSCAN folder WITHOUT the deployed
-//   dictionary files (msdata/xfdata/gsdata dictionaries) and WITHOUT any compiled *batch file (.grbatch .rgbatch .rsbatch .msbatch .xrbatch .cobatch) + the app  ->  one .msi (electron-builder, WiX).
+//   dictionary files (msdata/xfdata/gsdata dictionaries) and WITHOUT any compiled *batch file (.grbatch .rgbatch .rsbatch .msbatch .xrbatch .cobatch) + the app  ->  one per-user setup .exe (electron-builder, NSIS: no administrator rights).
 // First start of the installed app:  the user chooses the MEDSCAN folder (default: MEDSCAN inside the installation folder), the cartridges are copied there,
 //   the dictionaries are restored from the backup into the (empty, embedded) database and deployed (exported + compiled) into the cartridges.
 const fs = require('fs');
@@ -85,22 +85,23 @@ module.exports = function setupInstaller(ctx) {
         { from: `installer-build/${TEMPLATE}`, to: TEMPLATE },
         { from: `installer-build/${DUMP_NAME}`, to: `installer/${DUMP_NAME}` },
       ];
-      b.win = { target: [{ target: 'msi', arch: ['x64'] }], icon: 'build/icon.ico' };                // the MSI template needs an icon (WiX LGHT0094 'Icon:...exe' without one)
-      b.msi = { oneClick: false, perMachine: false, runAfterFinish: true };
+      b.win = { target: [{ target: 'nsis', arch: ['x64'] }], icon: 'build/icon.ico', requestedExecutionLevel: 'asInvoker' };   // NSIS per-user setup (.exe): installs under %LOCALAPPDATA%Programs, no administrator rights (an .msi asks for them)
+      b.nsis = { ...(b.nsis || {}), oneClick: true, perMachine: false, allowElevation: false, runAfterFinish: true, createDesktopShortcut: true, createStartMenuShortcut: true, artifactName: 'NLPmanager-Setup-${version}-user.${ext}' };
+      delete b.msi;
       b.appId = b.appId || 'com.elsevier.nlpmanager';                          // per user: the app can write next to itself (MEDSCAN, caches)
       const electronDist = path.join(APP_DIR, 'node_modules', 'electron', 'dist');
       if (fs.existsSync(electronDist)) b.electronDist = electronDist;                                // no download of Electron
       fs.writeFileSync(path.join(STAGE, 'builder.json'), JSON.stringify(b, null, 2));
 
-      send(6, 'Building the MSI (electron-builder + WiX; the first run downloads WiX) …');
+      send(6, 'Building the per-user setup .exe (electron-builder + NSIS; the first run downloads NSIS) …');
       fs.rmSync(OUT_DIR, { recursive: true, force: true });
-      await run('npx', ['electron-builder', '--win', 'msi', '--x64', '--config', path.join('installer-build', 'builder.json')], APP_DIR, l => send(6, l));
+      await run('npx', ['electron-builder', '--win', 'nsis', '--x64', '--config', path.join('installer-build', 'builder.json')], APP_DIR, l => send(6, l));
 
-      const msi = fs.existsSync(OUT_DIR) ? fs.readdirSync(OUT_DIR).find(f => f.toLowerCase().endsWith('.msi')) : null;
-      if (!msi) throw new Error('electron-builder finished but no .msi file was created in ' + OUT_DIR);
+      const msi = fs.existsSync(OUT_DIR) ? fs.readdirSync(OUT_DIR).find(f => /^NLPmanager-Setup.*\.exe$/i.test(f)) : null;
+      if (!msi) throw new Error('electron-builder finished but no setup .exe file was created in ' + OUT_DIR);
       const msiPath = path.join(OUT_DIR, msi);
       const mb = (fs.statSync(msiPath).size / 1048576).toFixed(0);
-      // success: only the .msi is needed — remove the staging folder and the other build output (win-unpacked, builder-debug.yml ...); after a failure they stay for diagnosis
+      // success: only the setup .exe is needed — remove the staging folder and the other build output (win-unpacked, builder-debug.yml ...); after a failure they stay for diagnosis
       send(7, 'Removing the temporary build files…');
       try { fs.rmSync(STAGE, { recursive: true, force: true }); } catch (e) { send(7, 'Could not remove ' + STAGE + ': ' + e.message); }
       for (const f of fs.readdirSync(OUT_DIR)) {
