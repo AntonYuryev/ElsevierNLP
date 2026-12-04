@@ -61,7 +61,6 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
   const [loaded, setLoaded] = useState(null);                 // { eol, mtime }
   const [text, setText] = useState('');
   const [orig, setOrig] = useState('');
-  const compiledRef = useRef(null);                           // this file's text when it was opened / when it was last compiled: Save & Compile compares with it to find the pattern sets that changed
   const [error, setError] = useState('');
   const [focusIdx, setFocusIdx] = useState(-1);               // -1 = the whole file
   const [check, setCheck] = useState(null);                   // { busy } | { text, res } | { text, error }
@@ -80,7 +79,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
     api.readFile({ cartPath, file }).then(r => {
       if (!live) return;
       if (r.ok === false) { setError(r.error); return; }
-      setLoaded({ eol: r.file.eol, mtime: r.file.mtime }); setText(r.file.text); setOrig(r.file.text); compiledRef.current = r.file.text;
+      setLoaded({ eol: r.file.eol, mtime: r.file.mtime }); setText(r.file.text); setOrig(r.file.text);
     }).catch(e => live && setError(e.message));
     return () => { live = false; };
   }, [cartPath, file]);
@@ -269,16 +268,16 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       if (dirty && !(await save())) { setComp(null); return; }
       // the folder of this file; and, when the pattern set under the frame was edited in a file of another folder (that is not a top-level macro file), that folder too
       // dirs: [{ d, only }] — `only`: a pattern set of a shared file was edited, so of the folder's batches only those whose rules call that set are rebuilt
-      // when only pattern sets (#define &NAME) of this file changed since it was opened / last compiled — not rules, $macros or #includes — only the batches whose rules call
-      // those sets (directly or through other sets) are rebuilt: a shared file (All_patterns.msgrep) is not a reason to rebuild every pattern folder that includes it
+      // every save records which pattern sets (#define &NAME) of the file changed since its last successful compile (also saves made earlier, in an earlier visit to this dialog).
+      // When only pattern sets changed — not rules, $macros or #includes — only the batches whose rules call those sets (directly or through other sets) are rebuilt:
+      // a shared file (All_patterns.msgrep) is not a reason to rebuild every pattern folder that includes it. Nothing recorded (a file edited elsewhere) → the whole folder, as before.
       let onlyFile;
-      const textAtClick = text;
       try {
-        if (compiledRef.current != null && !topLevel) {
-          const c = await api.changedSets({ oldText: compiledRef.current, newText: textAtClick });
-          if (c.ok !== false && c.result && c.result.sets.length && !c.result.rest) onlyFile = c.result.sets;
+        if (!topLevel) {
+          const c = await api.pendingSets({ cartPath, file });
+          if (c.ok !== false && c.result && c.result.known && c.result.sets.length && !c.result.rest) onlyFile = c.result.sets;
         }
-      } catch (_) { /* no restriction: the whole folder is compiled as before */ }
+      } catch (_) { /* no restriction: the whole folder is compiled */ }
       const dirs = [{ d: dir, only: onlyFile }];
       const norm = (p) => p.replace(/\\/g, '/').toLowerCase();
       const sd = selFile ? dirOf(selFile) : '';
@@ -304,7 +303,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
         if (r.ok === false) { setComp({ error: r.error }); return; }
         for (const j of r.result.jobs) if (!jobs.some(x => x.prefix === j.prefix)) jobs.push(j);
       }
-      if (jobs.length && jobs.every(j => j.ok)) compiledRef.current = textAtClick;
+      if (jobs.length && jobs.every(j => j.ok)) { try { await api.clearPending({ cartPath, file }); } catch (_) { /* the list is only a hint */ } }
       setComp({ jobs });
     } catch (e) { setComp({ error: e.message }); }
   };
@@ -380,7 +379,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
                     {target.plan.slice(0, 4).map((p, i) => <span key={p.prefix}>{i > 0 && ', '}<code>{p.batch}</code> <span className="text-muted">(comp_{p.prefix})</span></span>)}
                     {target.plan.length > 4 && <span className="text-muted"> and {target.plan.length - 4} more</span>}
                     {target.fresh.map((f, i) => <span key={f.rel}>{(i > 0 || target.plan.length > 0) && ', '}<code>{f.batch}</code> <span className="text-muted">(new — comp_{f.prefix} is registered in ttkconf.ini / locscan.ini on the first compile)</span></span>)}
-                    {target.plan.length + target.fresh.length > 1 && <span className="text-muted"> — this file is shared by {target.plan.length + target.fresh.length} pattern folders; Save &amp; Compile rebuilds all of them</span>}
+                    {target.plan.length + target.fresh.length > 1 && <span className="text-muted"> — this file is shared by {target.plan.length + target.fresh.length} pattern folders; when only pattern sets were changed, Save &amp; Compile rebuilds just the ones whose rules call them</span>}
                   </>}
             </div>
             {focus && <div className="text-xs text-muted" style={{ marginBottom: 4 }}>Only this {focus.kind === 'set' ? 'pattern set' : 'rule'} is shown (lines {focus.line}–{text.slice(0, focus.end).split('\n').length} of the file); the rest of the file is kept as it is.</div>}
