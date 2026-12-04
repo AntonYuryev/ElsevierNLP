@@ -2549,7 +2549,7 @@ ipcMain.handle('relation:recompileAll', async (event, { cartPaths, concurrency }
   catch (e) { return { ok: false, error: e.message }; }
   finally { recompileRun = null; }
 });
-ipcMain.handle('relation:recompileCancel', () => { if (recompileRun) recompileRun.cancelled = true; return { ok: true }; });
+ipcMain.handle('relation:recompileCancel', () => { if (recompileRun) { recompileRun.cancelled = true; try { recompileRun.killAll && recompileRun.killAll(); } catch {} } return { ok: true }; });
 ipcMain.handle('relation:addMacro', relWrap((a) => ({ result: relationBuilder.addMacro(a.cartPath, a) })));
 ipcMain.handle('relation:findMacros', relWrap(({ cartPath, query, max, exact }) => ({ macros: relationBuilder.macroLocations(cartPath, relationBuilder.findMacrosWith(cartPath, query, max, !!exact)) })));
 ipcMain.handle('relation:warmMacros', relWrap(({ cartPaths }) => ({ files: relationBuilder.warmMacros(cartPaths) })));
