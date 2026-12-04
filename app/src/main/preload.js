@@ -198,6 +198,8 @@ contextBridge.exposeInMainWorld('api', {
     checkFile: (a) => ipcRenderer.invoke('relation:checkFile', a),
     findSetDefs: (a) => ipcRenderer.invoke('relation:findSetDefs', a),
     changedSets: (a) => ipcRenderer.invoke('relation:changedSets', a),
+    pendingSets: (a) => ipcRenderer.invoke('relation:pendingSets', a),
+    clearPending: (a) => ipcRenderer.invoke('relation:clearPending', a),
     compileFolder: (a) => ipcRenderer.invoke('relation:compileFolder', a),
     testPattern: (a) => ipcRenderer.invoke('relation:testPattern', a),
     otherCartridges: (a) => ipcRenderer.invoke('relation:otherCartridges', a),
