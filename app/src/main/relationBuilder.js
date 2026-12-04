@@ -1452,6 +1452,29 @@ function jobsUsingSets(cartPath, jobs, names) {
   });
 }
 
+/**
+ * Which pattern sets (#define &NAME(params)( body )) differ between two texts of a file? → { sets: ['&NAME', …] (changed, added or removed), rest: true when anything else differs
+ * (rules, $macros, #includes: comments and white space do not count). Used by Save & Compile: when only pattern sets changed, only the batches whose rules call them are rebuilt.
+ */
+function changedPatternSets(oldText, newText) {
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  const parse = (raw) => {
+    const t = stripComments(String(raw == null ? '' : raw).replace(/\r\n/g, '\n'));
+    const defs = extractDefines(t), sets = new Map();
+    let rest = t;
+    for (const d of defs.filter(x => x.name.startsWith('&')).sort((a, b) => b.start - a.start)) {
+      sets.set(d.name.toLowerCase(), { name: d.name, body: norm(d.body) });
+      rest = rest.slice(0, d.start) + ' ' + rest.slice(d.end);
+    }
+    return { sets, rest: norm(rest) };
+  };
+  const a = parse(oldText), b = parse(newText);
+  const sets = [];
+  for (const [k, v] of b.sets) { const o = a.sets.get(k); if (!o || o.body !== v.body) sets.push(v.name); }
+  for (const [k, v] of a.sets) if (!b.sets.has(k)) sets.push(v.name);
+  return { sets, rest: a.rest !== b.rest };
+}
+
 async function compileFolder(cartPath, relDir, opts = {}) {
   const rel = path.normalize(String(relDir || '')).replace(/^[\\/]+/, '');
   if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('The folder must be inside the cartridge.');
@@ -2735,4 +2758,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
