@@ -271,13 +271,15 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       // every save records which pattern sets (#define &NAME) of the file changed since its last successful compile (also saves made earlier, in an earlier visit to this dialog).
       // When only pattern sets changed — not rules, $macros or #includes — only the batches whose rules call those sets (directly or through other sets) are rebuilt:
       // a shared file (All_patterns.msgrep) is not a reason to rebuild every pattern folder that includes it. Nothing recorded (a file edited elsewhere) → the whole folder, as before.
-      let onlyFile;
+      let onlyFile, whyAll = '';
       try {
         if (!topLevel) {
           const c = await api.pendingSets({ cartPath, file });
-          if (c.ok !== false && c.result && c.result.known && c.result.sets.length && !c.result.rest) onlyFile = c.result.sets;
+          if (c.ok === false || !c.result) whyAll = c.error || 'the changes could not be read';
+          else if (c.result.known && c.result.sets.length && !c.result.rest) onlyFile = c.result.sets;
+          else whyAll = c.result.why || '';
         }
-      } catch (_) { /* no restriction: the whole folder is compiled */ }
+      } catch (e) { whyAll = e.message; /* no restriction: the whole folder is compiled */ }
       const dirs = [{ d: dir, only: onlyFile }];
       const norm = (p) => p.replace(/\\/g, '/').toLowerCase();
       const sd = selFile ? dirOf(selFile) : '';
@@ -296,7 +298,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       const seen = new Set();
       const batches = plans.flatMap(p => [...p.plan.map(x => ({ key: x.prefix, text: x.batch + '  (' + x.folders.join(', ') + ')' })), ...p.fresh.map(f => ({ key: 'new:' + f.rel, text: 'NEW folder ' + f.rel + ' → ' + f.batch }))]).filter(b => !seen.has(b.key) && seen.add(b.key));
       if (!batches.length) { setComp({ error: 'No pattern batch calls ' + (sel ? sel.name : 'the edited pattern set') + ' — nothing to compile.' }); return; }
-      if (batches.length > 1 && !window.confirm('Compiling rebuilds ' + batches.length + ' pattern batches' + (dirs.some(x => x.only) ? ' (the ones whose rules call ' + dirs.find(x => x.only).only.join(', ') + ')' : '') + ':\n\n' + batches.map(b => b.text).join('\n') + '\n\nThis can take several minutes. Continue?')) { setComp(null); return; }
+      if (batches.length > 1 && !window.confirm('Compiling rebuilds ' + batches.length + ' pattern batches' + (dirs.some(x => x.only) ? ' (the ones whose rules call ' + dirs.find(x => x.only).only.join(', ') + ')' : (whyAll ? ' (all of them: ' + whyAll + ')' : '')) + ':\n\n' + batches.map(b => b.text).join('\n') + '\n\nThis can take several minutes. Continue?')) { setComp(null); return; }
       const jobs = [];
       for (const x of dirs) {
         const r = await api.compileFolder({ cartPath, relDir: x.d, onlyUsing: x.only });
