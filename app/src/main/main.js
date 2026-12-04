@@ -5694,7 +5694,9 @@ function frameMedscanO(cartPath) {
         const kv = /^([^=]+?)\s*=\s*(.*)$/.exec(l); if (kv && cur) sec[cur][kv[1]] = kv[2].trim();
       }
     }
-    const opt = sec['NodeType-MSOOpt'] || {}, fr = sec['NodeType-IsFrame'] || {};
+    // the letters MedScan knows for the standard node types; an older nodetype.ini may not list them in [NodeType-MSOOpt] (e.g. no MedicalProcedure=B), the cartridge's own entries win
+    const STD = relationBuilder.STD_MSOOPT;
+    const opt = { ...STD, ...(sec['NodeType-MSOOpt'] || {}) }, fr = sec['NodeType-IsFrame'] || {};
     const letters = Object.keys(fr).filter(t => fr[t] === '1' && /^[A-Za-z]$/.test(opt[t] || '')).map(t => opt[t]);
     return letters.length ? '+' + [...new Set(letters)].join('') : '';
   } catch (_) { return ''; }
