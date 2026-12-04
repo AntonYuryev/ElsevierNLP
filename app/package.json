@@ -11,7 +11,8 @@
     "vite": "vite",
     "build": "node scripts/prepare-llm.js && vite build && electron-builder",
     "db:migrate": "node db/migrate.js",
-    "build:llm": "node scripts/prepare-llm.js --rebuild"
+    "build:llm": "node scripts/prepare-llm.js --rebuild",
+    "dist:user": "vite build && electron-builder --win nsis"
   },
   "dependencies": {
     "electron-store": "^8.2.0",
@@ -55,7 +56,28 @@
           "!*.stamp.json"
         ]
       }
-    ]
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "NLPmanager-Setup-${version}-user.${ext}"
+    }
   },
   "allowScripts": {
     "electron@28.3.3": true,
