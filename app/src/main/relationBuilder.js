@@ -217,6 +217,19 @@ const macroTokens = (text) => {
 
 // ───────────────────────────── cartridge information ─────────────────────────────
 /**
+ * The error lines of what msgrep / ttkconf wrote to stderr (and stdout): a compile that fails prints the real reason somewhere in the middle ("patterns4sent.msgrep:13: macro not defined:
+ * $CONTAIN"), followed by ttkconf's own "last command failed / aborting execution"; the last lines of the stream alone do not show it. → at most 12 distinct lines, one per line;
+ * when no line looks like an error, the last 3 lines.
+ */
+function errorLines(text) {
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const bad = /\.msgrep:\d+|\berror\b|not defined|redefin|undefined|cannot|can't|unexpected|syntax|unbalanced|unknown|not found|no such|failed|abort/i;
+  const seen = new Set(), out = [];
+  for (const l of lines) { if (bad.test(l) && !seen.has(l)) { seen.add(l); out.push(l); } }
+  return (out.length ? out.slice(0, 12) : lines.slice(-3)).join('\n');
+}
+
+/**
  * msgrep / ttkconf name a file without its folder ("patterns4sent.msgrep:13: macro not defined: $CONTAIN") although several folders have a file of that name. Every "<name>.msgrep:<line>"
  * in the text becomes the path from the cartridge root: the files of that name are looked at, and when the message names a macro the file whose line has it is chosen
  * (several fit: all are listed, "a or b"). Text without such a reference is returned as it was.
@@ -227,14 +240,14 @@ function locateMsgrepRefs(cartPath, text) {
   const rel = (f) => path.relative(cartPath, f).split(path.sep).join('/');
   const cache = new Map();
   const linesOf = (f) => { if (!cache.has(f)) { let t = ''; try { t = readText(f).replace(/\r\n/g, '\n'); } catch { } cache.set(f, t.split('\n')); } return cache.get(f); };
-  return String(text).split('|').map(seg => seg.replace(/((?:[\w.\- ]+[\\/])*)([\w.\-]+\.msgrep):(\d+)/gi, (m, dir, name, ln) => {
+  return String(text).split('\n').map(line => line.split('|').map(seg => seg.replace(/((?:[\w.\- ]+[\\/])*)([\w.\-]+\.msgrep):(\d+)/gi, (m, dir, name, ln) => {
     const same = files.filter(f => path.basename(f).toLowerCase() === name.toLowerCase());
     if (!same.length) return m;
     const macro = (seg.match(/(?:not defined|redefinition|undefined)[^$&@]*([$&@]\w+)/i) || [])[1];
     const n = Number(ln);
     const fit = same.filter(f => { const l = linesOf(f)[n - 1]; return l != null && (!macro || l.toLowerCase().includes(macro.toLowerCase())); });
     return (fit.length ? fit : same).map(f => rel(f) + ':' + ln).join(' or ');
-  })).join('|');
+  })).join('|')).join('\n');
 }
 
 function listMsgrepFiles(cartPath) {
@@ -1637,8 +1650,8 @@ async function recompileAll(cartPaths, { concurrency, progress = () => {}, cance
     proc.stdout.on('data', d => { out = (out + d.toString()).slice(-2000); });
     proc.on('error', e => resolve({ ok: false, message: e.message }));
     proc.on('close', code => {
-      let err = ''; try { err = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); fs.rmSync(logFile, { force: true }); } catch { }
-      resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ': ' + locateMsgrepRefs(t.cartPath, err) : '')) });
+      let err = ''; try { err = errorLines(fs.readFileSync(logFile, 'utf8') + '\n' + out); fs.rmSync(logFile, { force: true }); } catch { }
+      resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ':\n' + locateMsgrepRefs(t.cartPath, err) : '')) });
     });
     if (cancel) cancel.kill = () => { try { proc.kill(); } catch { } };
   });
@@ -2828,4 +2841,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { errorLines, locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
