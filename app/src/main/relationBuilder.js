@@ -1653,7 +1653,13 @@ async function recompileAll(cartPaths, { concurrency, progress = () => {}, cance
       let err = ''; try { err = errorLines(fs.readFileSync(logFile, 'utf8') + '\n' + out); fs.rmSync(logFile, { force: true }); } catch { }
       resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ':\n' + locateMsgrepRefs(t.cartPath, err) : '')) });
     });
-    if (cancel) cancel.kill = () => { try { proc.kill(); } catch { } };
+    if (cancel) {
+      if (!cancel.procs) cancel.procs = new Set();
+      cancel.procs.add(proc);
+      proc.on('close', () => cancel.procs.delete(proc));
+      if (!cancel.killAll) cancel.killAll = () => { for (const p of [...cancel.procs]) { try { if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }); else p.kill('SIGKILL'); } catch { } } };
+      if (cancel.cancelled) cancel.killAll();
+    }
   });
   const runOne = async (t) => {
     let ok = true; const msgs = [];
