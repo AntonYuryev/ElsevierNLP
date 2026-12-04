@@ -167,7 +167,7 @@ export default function PatternEditorScreen() {
                 ? (recomp.result?.cancelled ? 'stopped — ' : '') + recomp.done + ' of ' + recomp.total + ' batches rebuilt' + (recomp.failed ? ', ' + recomp.failed + ' failed' : '') + (recomp.result ? ' in ' + recomp.result.seconds + ' s' : '')
                 : recomp.done + ' of ' + recomp.total + ' batches done (' + recomp.concurrency + ' at a time)' + (recomp.failed ? ', ' + recomp.failed + ' failed' : '')}
             </b>
-            {!recomp.finished && <button className="btn btn-sm btn-secondary" onClick={() => window.api.relation.recompileCancel()} title="Batches already running finish; no new ones start">Stop</button>}
+            {!recomp.finished && <button className="btn btn-sm btn-secondary" onClick={() => window.api.relation.recompileCancel()} title="Kills the running ttkconf/msgrep processes; no new ones start">Stop</button>}
             {recomp.finished && <button onClick={() => setRecomp(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: 'inherit', opacity: 0.55 }}>×</button>}
           </div>
           {!recomp.finished && recomp.startedAt && <div style={{ marginTop: 3 }} data-tick={tick}>{etaText(recomp)}</div>}
