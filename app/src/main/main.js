@@ -1329,7 +1329,8 @@ function buildCommandObjects({ inputs, cartridges, outputDir, organism, license,
     const userDictArg = userDict ? [`-W${userDict}`] : [];
     const bwFilterArg = bwFilter ? [`-f${bwFilter}`] : [];
     const orgArgs     = organism ? [`-Q${organism}`] : [];
-    const baseFlags   = ['-w', '-t', license, ...userDictArg, ...bwFilterArg, ...orgArgs];
+    const frameO      = frameMedscanO(cartridge.path);
+    const baseFlags   = ['-w', '-t', license, ...userDictArg, ...bwFilterArg, ...orgArgs, ...(frameO ? [`-O${frameO}`] : [])];
     const extractFlag = cooccurrence ? 'allpats+coocr:c2rern:' : 'allpats:c2rern:';
 
     // ── .xml files: mode depends on xmlFormat selection ──────────────────────
@@ -1529,7 +1530,7 @@ async function runIntermediateSteps({ cartridges, msxmlPaths, outputDir, stageDi
       try {
         const abbrevs = (parsePipelineIni(path.join(cartridge.path, 'locscan.ini')).abbreviations) || {};
         const expand = (str) => str.replace(/\$\{([A-Z0-9]+)\}/g, (_, k) => abbrevs[k] || '');
-        const vars = { organism: organism || 'Mammal', license: license || '', userDict: userDict || '' };
+        const vars = { organism: organism || 'Mammal', license: license || '', userDict: userDict || '', medscanO: frameMedscanO(cartridge.path) };
         const medscan = expand(abbrevs['MEDSCAN'] || './medscan -p -T -Lext -Aadv -s tlim -P dmrg -Q$Q -Oc. -Of -t$t -H msdata -W$W -b msbatch');
         const glue = expand(abbrevs['PROTGLUE'] || './reglue -b prgl.rgbatch').split('|').map(s => s.trim()).filter(Boolean);
         const concept = expand(abbrevs['CONCEPTSCAN'] || './conceptscan -t$t -O2 -H csdata');
@@ -5675,10 +5676,36 @@ function parsePipelineIni(iniPath) {
 }
 
 /**
+ * MedScan's -O letters for the node types of a cartridge that are frame entities ([NodeType-IsFrame] and [NodeType-MSOOpt] of nodetype.ini, plus its .delta).
+ * Without them MedScan drops a sentence with fewer than two entities of ITS default types: "Ketamine has distinct indications for sedation and analgesia"
+ * has one (Ketamine); sedation / analgesia are MedicalProcedure (letter B) and do not count, so the sentence never reached the pattern stages.
+ * "+" keeps the default set, the letters add the others. -> '+PSOC...' (or '' when the file cannot be read).
+ */
+function frameMedscanO(cartPath) {
+  try {
+    const sec = {};
+    for (const f of ['nodetype.ini', 'nodetype.ini.delta']) {
+      const fp = path.join(cartPath, f);
+      if (!fs.existsSync(fp)) continue;
+      let cur = '';
+      for (const raw of fs.readFileSync(fp, 'utf8').split(/\r?\n/)) {
+        const l = raw.trim(); if (!l || l[0] === ';' || l[0] === '#') continue;
+        const m = /^\[(.+)\]$/.exec(l); if (m) { cur = m[1]; sec[cur] = sec[cur] || {}; continue; }
+        const kv = /^([^=]+?)\s*=\s*(.*)$/.exec(l); if (kv && cur) sec[cur][kv[1]] = kv[2].trim();
+      }
+    }
+    const opt = sec['NodeType-MSOOpt'] || {}, fr = sec['NodeType-IsFrame'] || {};
+    const letters = Object.keys(fr).filter(t => fr[t] === '1' && /^[A-Za-z]$/.test(opt[t] || '')).map(t => opt[t]);
+    return letters.length ? '+' + [...new Set(letters)].join('') : '';
+  } catch (_) { return ''; }
+}
+
+/**
  * Parse an abbreviation command string into args array (omitting the exe token at index 0).
  * Expands $Q, $t, $W with actual values; strips internal locscan vars (-w$w -v$v -q$q etc.)
+ * medscanO: the frame types' -O letters, put in place of -O$O.
  */
-function parsePipelineCmdArgs(cmdStr, { organism, license, userDict }) {
+function parsePipelineCmdArgs(cmdStr,{ organism, license, userDict, medscanO = '' }) {
   const tokens = cmdStr.trim().split(/\s+/).filter(Boolean);
   const args = [];
   const SKIP = new Set(['-w', '-v', '-q']); // bare flags from internal locscan vars
@@ -5690,6 +5717,7 @@ function parsePipelineCmdArgs(cmdStr, { organism, license, userDict }) {
 
     // Skip $-prefixed internal locscan variable flags: -w$w, -v$v, -q$q etc.
     if (/^-[wvq]\$[wvq]$/.test(tok)) continue;
+    if (medscanO && tok === '-O$O') { args.push('-O' + medscanO); continue; }   // the frame types' letters (frameMedscanO)
     if (/^-[OEJDSVIGR]\$[a-zA-Z]$/.test(tok)) continue; // -O$O, -E$E, etc. with empty val
     // Skip known empty-value flags: -k$k, -f$f, -N$N, -j$j, -J$J, -U$U, -p$p, -A$A, -z$z
     if (/^-[kfNjJUpAzI]\$[a-zA-Z]$/.test(tok)) continue;
