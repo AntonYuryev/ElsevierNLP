@@ -43,11 +43,11 @@ export default function PatternEditorScreen() {
     catch (e) { setRecomp({ error: e.message, finished: true }); return; }
     if (!plan.total) { setRecomp({ error: 'No cartridge with ttkconf.exe and ttkconf.ini found.', finished: true }); return; }
     if (!window.confirm('Run ttkconf recomppats ' + (only ? 'in ' + only.name : 'in ' + plan.total + ' cartridges') + ' (' + plan.concurrency + ' at a time)?\n\nUse this after DictionaryMacros.msgrep (or another shared macro file) changed. The old .grbatch files are replaced one by one; one that fails to compile is kept. It can take several minutes.')) return;
-    setRecomp({ total: plan.total, done: 0, failed: 0, running: [], concurrency: plan.concurrency, label: only ? only.name : '' });
+    setRecomp({ total: plan.total, done: 0, failed: 0, running: [], failures: [], concurrency: plan.concurrency, label: only ? only.name : '' });
     const off = window.api.relation.onRecompileProgress((p) => {
       if (p.type === 'plan') setRecomp(r => r && { ...r, startedAt: Date.now() });
       if (p.type === 'start') setRecomp(r => r && { ...r, running: [...r.running, p.cartridge + ' ' + p.batch] });
-      if (p.type === 'done') setRecomp(r => r && { ...r, done: p.done, failed: r.failed + (p.ok ? 0 : 1), running: r.running.filter(x => x !== p.cartridge + ' ' + p.batch) });
+      if (p.type === 'done') setRecomp(r => r && { ...r, done: p.done, failed: r.failed + (p.ok ? 0 : 1), running: r.running.filter(x => x !== p.cartridge + ' ' + p.batch), failures: p.ok ? (r.failures || []) : [...(r.failures || []), { cartridge: p.cartridge, batch: p.batch, message: p.message }] });   // a failure is shown at once, not only when the whole run has finished
     });
     try {
       const r = await window.api.relation.recompileAll({ cartPaths });
@@ -172,8 +172,9 @@ export default function PatternEditorScreen() {
           </div>
           {!recomp.finished && recomp.startedAt && <div style={{ marginTop: 3 }} data-tick={tick}>{etaText(recomp)}</div>}
           {!recomp.finished && recomp.running.length > 0 && <div className="text-muted" style={{ marginTop: 3 }}>running: {recomp.running.join(', ')}</div>}
+          {!recomp.finished && (recomp.failures || []).map((x, i) => <div key={'f' + i} style={{ marginTop: 3, whiteSpace: 'pre-wrap', userSelect: 'text' }}>✗ <b>{x.cartridge}</b> <code>{x.batch}</code> — {x.message}</div>)}
           {recomp.error && recomp.total && <div style={{ marginTop: 3 }}>✗ {recomp.error}</div>}
-          {recomp.result && recomp.result.results.filter(x => !x.ok).map((x, i) => <div key={i} style={{ marginTop: 3 }}>✗ <b>{x.cartridge}</b> <code>{x.batch}</code> — {x.message}</div>)}
+          {recomp.result && recomp.result.results.filter(x => !x.ok).map((x, i) => <div key={i} style={{ marginTop: 3, whiteSpace: 'pre-wrap', userSelect: 'text' }}>✗ <b>{x.cartridge}</b> <code>{x.batch}</code> — {x.message}</div>)}
           {recomp.result && recomp.result.skipped.length > 0 && <div className="text-muted" style={{ marginTop: 3 }}>skipped: {recomp.result.skipped.map(x => x.cartridge + ' (' + x.reason + ')').join('; ')}</div>}
         </div>
       )}
