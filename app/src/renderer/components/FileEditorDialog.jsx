@@ -61,6 +61,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
   const [loaded, setLoaded] = useState(null);                 // { eol, mtime }
   const [text, setText] = useState('');
   const [orig, setOrig] = useState('');
+  const compiledRef = useRef(null);                           // this file's text when it was opened / when it was last compiled: Save & Compile compares with it to find the pattern sets that changed
   const [error, setError] = useState('');
   const [focusIdx, setFocusIdx] = useState(-1);               // -1 = the whole file
   const [check, setCheck] = useState(null);                   // { busy } | { text, res } | { text, error }
@@ -79,7 +80,7 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
     api.readFile({ cartPath, file }).then(r => {
       if (!live) return;
       if (r.ok === false) { setError(r.error); return; }
-      setLoaded({ eol: r.file.eol, mtime: r.file.mtime }); setText(r.file.text); setOrig(r.file.text);
+      setLoaded({ eol: r.file.eol, mtime: r.file.mtime }); setText(r.file.text); setOrig(r.file.text); compiledRef.current = r.file.text;
     }).catch(e => live && setError(e.message));
     return () => { live = false; };
   }, [cartPath, file]);
@@ -268,7 +269,17 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       if (dirty && !(await save())) { setComp(null); return; }
       // the folder of this file; and, when the pattern set under the frame was edited in a file of another folder (that is not a top-level macro file), that folder too
       // dirs: [{ d, only }] — `only`: a pattern set of a shared file was edited, so of the folder's batches only those whose rules call that set are rebuilt
-      const dirs = [{ d: dir }];
+      // when only pattern sets (#define &NAME) of this file changed since it was opened / last compiled — not rules, $macros or #includes — only the batches whose rules call
+      // those sets (directly or through other sets) are rebuilt: a shared file (All_patterns.msgrep) is not a reason to rebuild every pattern folder that includes it
+      let onlyFile;
+      const textAtClick = text;
+      try {
+        if (compiledRef.current != null && !topLevel) {
+          const c = await api.changedSets({ oldText: compiledRef.current, newText: textAtClick });
+          if (c.ok !== false && c.result && c.result.sets.length && !c.result.rest) onlyFile = c.result.sets;
+        }
+      } catch (_) { /* no restriction: the whole folder is compiled as before */ }
+      const dirs = [{ d: dir, only: onlyFile }];
       const norm = (p) => p.replace(/\\/g, '/').toLowerCase();
       const sd = selFile ? dirOf(selFile) : '';
       const setEdited = !!(selFile && others[selFile] && others[selFile].text !== others[selFile].orig);
@@ -286,13 +297,14 @@ export default function FileEditorDialog({ cartPath, cartName, file, onClose, in
       const seen = new Set();
       const batches = plans.flatMap(p => [...p.plan.map(x => ({ key: x.prefix, text: x.batch + '  (' + x.folders.join(', ') + ')' })), ...p.fresh.map(f => ({ key: 'new:' + f.rel, text: 'NEW folder ' + f.rel + ' → ' + f.batch }))]).filter(b => !seen.has(b.key) && seen.add(b.key));
       if (!batches.length) { setComp({ error: 'No pattern batch calls ' + (sel ? sel.name : 'the edited pattern set') + ' — nothing to compile.' }); return; }
-      if (batches.length > 1 && !window.confirm('Compiling rebuilds ' + batches.length + ' pattern batches' + (dirs.some(x => x.only) ? ' (the ones whose rules call ' + dirs.find(x => x.only).only[0] + ')' : '') + ':\n\n' + batches.map(b => b.text).join('\n') + '\n\nThis can take several minutes. Continue?')) { setComp(null); return; }
+      if (batches.length > 1 && !window.confirm('Compiling rebuilds ' + batches.length + ' pattern batches' + (dirs.some(x => x.only) ? ' (the ones whose rules call ' + dirs.find(x => x.only).only.join(', ') + ')' : '') + ':\n\n' + batches.map(b => b.text).join('\n') + '\n\nThis can take several minutes. Continue?')) { setComp(null); return; }
       const jobs = [];
       for (const x of dirs) {
         const r = await api.compileFolder({ cartPath, relDir: x.d, onlyUsing: x.only });
         if (r.ok === false) { setComp({ error: r.error }); return; }
         for (const j of r.result.jobs) if (!jobs.some(x => x.prefix === j.prefix)) jobs.push(j);
       }
+      if (jobs.length && jobs.every(j => j.ok)) compiledRef.current = textAtClick;
       setComp({ jobs });
     } catch (e) { setComp({ error: e.message }); }
   };
