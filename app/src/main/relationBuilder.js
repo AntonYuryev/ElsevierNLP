@@ -859,9 +859,22 @@ function appendToSetText(pText, set, bodyText, plainBody, pEol, fileLabel) {
   return { text: head + pEol + (cleaned ? cleaned + pEol + '|' + pEol : '') + bodyText + pEol + tail, dup: false };
 }
 
-/** msgrep can only build output terms for node types listed in [NodeType-IsFrame]; add the missing ones (nodetype.ini + .delta). */
+/**
+ * The letters of MedScan's -O option for the standard node types ([NodeType-MSOOpt]). The NLP Runner passes the letters of all IsFrame types (-O+PSOC...): MedScan drops a
+ * sentence with fewer than two entities of its default types, so a type with no letter (MedicalProcedure=B missing in an older nodetype.ini) would lose its sentences.
+ */
+const STD_MSOOPT = { Protein: 'P', SmallMol: 'S', CellObject: 'O', Complex: 'C', CellProcess: 'R', Virus: 'V', Tissue: 'T', Organism: 'Q', Organ: 'A', Disease: 'D', CellType: 'Y', CellLine: 'X', FunctionalClass: 'F', Treatment: 'E', Enzyme: 'Z', ClinicalParameter: 'W', MedicalProcedure: 'B' };
+
+/** msgrep can only build output terms for node types listed in [NodeType-IsFrame]; add the missing ones (nodetype.ini + .delta). A standard type without its -O letter in [NodeType-MSOOpt] gets it (nodetype.ini). */
 function ensureFrames(cartPath, types, sess, note) {
   const frameAdded = [];
+  const base = path.join(cartPath, 'nodetype.ini');
+  if (exists(base)) {
+    let t = readText(base);
+    const spaced = /^\s*\w[^=\n]*\s=\s/m.test(t);
+    const noLetter = [...new Set(types)].filter(x => STD_MSOOPT[x] && iniGet(t, 'NodeType-MSOOpt', x) === null);
+    if (noLetter.length) { sess.write(base, iniAppend(t, 'NodeType-MSOOpt', noLetter.map(x => `${x}${spaced ? ' = ' : '='}${STD_MSOOPT[x]}`))); note(base, 'updated'); }
+  }
   for (const f of [path.join(cartPath, 'nodetype.ini'), path.join(cartPath, 'nodetype.ini.delta')].filter(exists)) {
     let t = readText(f);
     const spaced = f.endsWith('.delta') && /^\s*\w[^=\n]*\s=\s/m.test(t);
@@ -2722,4 +2735,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
