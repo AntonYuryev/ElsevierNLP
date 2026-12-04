@@ -216,6 +216,27 @@ const macroTokens = (text) => {
 };
 
 // ───────────────────────────── cartridge information ─────────────────────────────
+/**
+ * msgrep / ttkconf name a file without its folder ("patterns4sent.msgrep:13: macro not defined: $CONTAIN") although several folders have a file of that name. Every "<name>.msgrep:<line>"
+ * in the text becomes the path from the cartridge root: the files of that name are looked at, and when the message names a macro the file whose line has it is chosen
+ * (several fit: all are listed, "a or b"). Text without such a reference is returned as it was.
+ */
+function locateMsgrepRefs(cartPath, text) {
+  if (!text || !/\.msgrep:\d+/i.test(text)) return text;
+  let files; try { files = listMsgrepFiles(cartPath); } catch { return text; }
+  const rel = (f) => path.relative(cartPath, f).split(path.sep).join('/');
+  const cache = new Map();
+  const linesOf = (f) => { if (!cache.has(f)) { let t = ''; try { t = readText(f).replace(/\r\n/g, '\n'); } catch { } cache.set(f, t.split('\n')); } return cache.get(f); };
+  return String(text).split('|').map(seg => seg.replace(/((?:[\w.\- ]+[\\/])*)([\w.\-]+\.msgrep):(\d+)/gi, (m, dir, name, ln) => {
+    const same = files.filter(f => path.basename(f).toLowerCase() === name.toLowerCase());
+    if (!same.length) return m;
+    const macro = (seg.match(/(?:not defined|redefinition|undefined)[^$&@]*([$&@]\w+)/i) || [])[1];
+    const n = Number(ln);
+    const fit = same.filter(f => { const l = linesOf(f)[n - 1]; return l != null && (!macro || l.toLowerCase().includes(macro.toLowerCase())); });
+    return (fit.length ? fit : same).map(f => rel(f) + ':' + ln).join(' or ');
+  })).join('|');
+}
+
 function listMsgrepFiles(cartPath) {
   const files = [];
   (function walk(d) {
@@ -1294,49 +1315,54 @@ function saveMsgrepFile(cartPath, { file, text, eol, mtime, force }) {
   let before = null;
   if (exists(abs)) { fs.copyFileSync(abs, bk); try { before = readText(abs); } catch { } }
   fs.writeFileSync(abs, String(text).replace(/\r?\n/g, eol || '\r\n'));
-  if (before != null) { try { recordPendingChanges(cartPath, rel, changedPatternSets(before, text)); } catch { /* the list only narrows the next compile; without it the whole folder is compiled */ } }
+  // the first save after a compile keeps the file as it was (the compiled version): Save & Compile compares with it (getPendingChanges)
+  if (before != null && !exists(compiledBasePath(cartPath, rel))) { try { rememberCompiledBase(cartPath, rel, before); } catch { /* without it the whole folder is compiled */ } }
   return { mtime: fs.statSync(abs).mtimeMs, backup: path.relative(cartPath, bk) };
 }
 
 // ── what changed in a file since it was last compiled ────────────────────────────────────────────────────────────────
-// Every save records the pattern sets that differ from the file on disk (changedPatternSets) in _relation_backups/_pending_compile.json: { "<file>": { sets: ['&NAME', …], rest: bool } }.
-// Save & Compile then rebuilds only the batches whose rules call those sets (rest: rules, $macros or #includes changed too → the whole folder); a successful compile clears the entry.
-// So an edit that was saved and not compiled (the compile was cancelled, the dialog closed) is not forgotten.
-const pendingFile = (cartPath) => path.join(cartPath, '_relation_backups', '_pending_compile.json');
-const pendingKey = (rel) => String(rel).replace(/\\/g, '/').toLowerCase();
-function readPending(cartPath) { try { return JSON.parse(readText(pendingFile(cartPath))) || {}; } catch { return {}; } }
-function writePending(cartPath, obj) { fs.mkdirSync(path.dirname(pendingFile(cartPath)), { recursive: true }); fs.writeFileSync(pendingFile(cartPath), JSON.stringify(obj, null, 1)); }
-function recordPendingChanges(cartPath, rel, ch) {
-  if (!ch || (!ch.sets.length && !ch.rest)) return;
-  const all = readPending(cartPath), k = pendingKey(rel), cur = all[k] || { sets: [], rest: false };
-  all[k] = { sets: [...new Set([...cur.sets, ...ch.sets])], rest: !!(cur.rest || ch.rest) };
-  writePending(cartPath, all);
+// The version of the file that was last compiled is kept in _relation_backups/_compiled_base/<file> (written by the first save after a compile, from the file as it was on disk
+// before that save; refreshed by clearPendingChanges when a compile succeeded). Save & Compile compares the file with it (changedPatternSets): when only pattern sets differ, only
+// the batches whose rules call them are rebuilt. A comparison - not a list of edits - so an edit that was undone, or a line that was added and taken out again, leaves no trace.
+// An edit that was saved and not compiled (the compile was cancelled, the dialog closed) is not forgotten either.
+const compiledBasePath = (cartPath, rel) => path.join(cartPath, '_relation_backups', '_compiled_base', rel);
+function rememberCompiledBase(cartPath, rel, text) {
+  const p = compiledBasePath(cartPath, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, text, 'utf8');
 }
 /**
- * → { known: a save since the last compile was recorded (or can be worked out from the backups), sets, rest }
- * Nothing recorded (saved by an older version of the app): the copies that every save puts into _relation_backups/<time>_EditFile/<file> are used - the oldest copy made after the
- * affected batches were last compiled is compared with the file now (more may be rebuilt than strictly needed, never less).
+ * → { known, sets, rest, why } known: the compiled version is known; sets: the pattern sets that differ; rest: something else differs too (rules, $macros, #includes);
+ * why: what to tell the user when the whole folder has to be compiled. No compiled version remembered (the file was saved by an older version of the app): the copies that every
+ * save puts into _relation_backups/<time>_EditFile/<file> are used - the oldest copy made after the affected batches were last compiled (more may be rebuilt than strictly needed, never less).
  */
 async function getPendingChanges(cartPath, file) {
   const { rel, abs } = msgrepPath(cartPath, file);
-  const e = readPending(cartPath)[pendingKey(rel)];
-  if (e) return { known: true, sets: e.sets || [], rest: !!e.rest };
+  const none = (why) => ({ known: false, sets: [], rest: false, why });
   try {
-    const plan = (await compileFolder(cartPath, path.dirname(rel), { dryRun: true })).plan || [];
-    const times = plan.map(p => { try { return fs.statSync(path.join(cartPath, p.batch)).mtimeMs; } catch { return null; } });
-    if (!plan.length || times.some(t => t == null)) return { known: false, sets: [], rest: false };
-    const last = Math.min(...times);
-    const root = path.join(cartPath, '_relation_backups');
-    const copies = fs.readdirSync(root).filter(n => /_EditFile$/.test(n) && exists(path.join(root, n, rel)))
-      .map(n => ({ n, t: Date.parse(n.replace(/_EditFile$/, '').replace(/^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d+)Z$/, '$1:$2:$3.$4Z')) })).filter(x => x.t > last).sort((a, b) => a.t - b.t);
-    if (!copies.length) return { known: false, sets: [], rest: false };
-    const ch = changedPatternSets(readText(path.join(root, copies[0].n, rel)), readText(abs));
-    return { known: true, sets: ch.sets, rest: ch.rest };
-  } catch { return { known: false, sets: [], rest: false }; }
+    let base = null;
+    const bp = compiledBasePath(cartPath, rel);
+    if (exists(bp)) base = readText(bp);
+    else {
+      const plan = (await compileFolder(cartPath, path.dirname(rel), { dryRun: true })).plan || [];
+      const times = plan.map(p => { try { return fs.statSync(path.join(cartPath, p.batch)).mtimeMs; } catch { return null; } });
+      if (!plan.length || times.some(t => t == null)) return none('the compiled version of the file is not known');
+      const last = Math.min(...times);
+      const root = path.join(cartPath, '_relation_backups');
+      const copies = (exists(root) ? fs.readdirSync(root) : []).filter(n => /_EditFile$/.test(n) && exists(path.join(root, n, rel)))
+        .map(n => ({ n, t: Date.parse(n.replace(/_EditFile$/, '').replace(/^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d+)Z$/, '$1:$2:$3.$4Z')) })).filter(x => x.t > last).sort((a, b) => a.t - b.t);
+      if (!copies.length) return none('no earlier version of the file is known');
+      base = readText(path.join(root, copies[0].n, rel));
+    }
+    const ch = changedPatternSets(base, readText(abs));
+    if (!ch.sets.length && !ch.rest) return none('no pattern set differs from the last compiled version');
+    return { known: true, sets: ch.sets, rest: ch.rest, why: ch.rest ? 'besides pattern sets, rules, $macros or #includes of the file changed' : '' };
+  } catch (e) { return none('the earlier version of the file could not be compared: ' + e.message); }
 }
+/** A compile of the file succeeded: the file as it is now is the compiled version. */
 function clearPendingChanges(cartPath, file) {
-  const all = readPending(cartPath), k = pendingKey(msgrepPath(cartPath, file).rel);
-  if (all[k]) { delete all[k]; writePending(cartPath, all); }
+  const { rel, abs } = msgrepPath(cartPath, file);
+  if (exists(abs)) rememberCompiledBase(cartPath, rel, readText(abs));
   return true;
 }
 /**
@@ -1612,7 +1638,7 @@ async function recompileAll(cartPaths, { concurrency, progress = () => {}, cance
     proc.on('error', e => resolve({ ok: false, message: e.message }));
     proc.on('close', code => {
       let err = ''; try { err = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).slice(-3).join(' | '); fs.rmSync(logFile, { force: true }); } catch { }
-      resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ': ' + err : '')) });
+      resolve({ ok: code === 0, message: code === 0 ? out.trim().split(/\r?\n/).slice(-1)[0] || '' : (cmd + ' exit ' + code + (err ? ': ' + locateMsgrepRefs(t.cartPath, err) : '')) });
     });
     if (cancel) cancel.kill = () => { try { proc.kill(); } catch { } };
   });
@@ -1651,7 +1677,7 @@ async function compileJob(cartPath, ttkExe, j) {
     const made = !batchFile || exists(batchFile);
     if (r.code !== 0 || !made) {
       if (aside && exists(aside)) { try { fs.rmSync(batchFile, { force: true }); } catch { } fs.renameSync(aside, batchFile); }
-      const msg = `exit ${r.code}${made ? '' : ', ' + j.batch + ' was not produced'}; the previous ${j.batch || 'batch'} was kept` + ((log || r.err || r.out) ? ': ' + (log || r.err || r.out).trim().split(/\r?\n/).slice(-4).join(' | ') : '');
+      const msg = `exit ${r.code}${made ? '' : ', ' + j.batch + ' was not produced'}; the previous ${j.batch || 'batch'} was kept` + ((log || r.err || r.out) ? ': ' + locateMsgrepRefs(cartPath, (log || r.err || r.out).trim().split(/\r?\n/).slice(-4).join(' | ')) : '');
       return ({ ...j, ok: false, message: msg });
     } else {
       if (aside) { try { fs.rmSync(aside, { force: true }); } catch { } }
@@ -2802,4 +2828,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
