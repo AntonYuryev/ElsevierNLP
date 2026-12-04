@@ -2533,6 +2533,7 @@ ipcMain.handle('relation:readFile', relWrap(({ cartPath, file }) => ({ file: rel
 ipcMain.handle('relation:saveFile', relWrap((a) => ({ saved: relationBuilder.saveMsgrepFile(a.cartPath, a) })));
 ipcMain.handle('relation:ensureIncludes', relWrap((a) => ({ result: relationBuilder.ensureMacroIncludes(a.cartPath, a) })));
 ipcMain.handle('relation:checkFile', relWrap(async (a) => ({ check: await relationBuilder.checkMsgrepFile(a.cartPath, a) })));
+ipcMain.handle('relation:changedSets', relWrap(({ oldText, newText }) => ({ result: relationBuilder.changedPatternSets(oldText, newText) })));
 ipcMain.handle('relation:compileFolder', relWrap(async ({ cartPath, relDir, dryRun, onlyUsing }) => ({ result: await relationBuilder.compileFolder(cartPath, relDir, { dryRun: !!dryRun, onlyUsing }) })));
 // "Recompile" (Pattern File Editor): every pattern folder of the given cartridges is rebuilt, several at once; progress goes to the window as 'relation:recompileProgress'
 let recompileRun = null;
