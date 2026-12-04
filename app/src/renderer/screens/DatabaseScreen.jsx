@@ -1087,7 +1087,7 @@ export default function DatabaseScreen({ onEditRecord }) {
   );
 }
 
-// ── Create installer: one .msi with the app, the cartridges (empty msdata / xfdata) and a backup of the database ──
+// ── Create installer: one setup .exe with the app, the cartridges (empty msdata / xfdata) and a backup of the database ──
 function CreateInstaller() {
   const [busy, setBusy] = useState(false);
   const [lines, setLines] = useState([]);
@@ -1098,7 +1098,7 @@ function CreateInstaller() {
   }), []);
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [lines]);
   const create = async () => {
-    if (!window.confirm('Create the installer?\n\nThis backs up the database, copies the cartridges (without the deployed dictionaries) and builds the .msi. It takes several minutes, the first time longer (WiX is downloaded).')) return;
+    if (!window.confirm('Create the installer?\n\nThis backs up the database, copies the cartridges (without the deployed dictionaries) and builds the setup .exe (installs for the current user, no administrator rights). It takes several minutes, the first time longer (NSIS is downloaded).')) return;
     setBusy(true); setResult(null); setLines([]);
     const r = await window.api.installer.create();
     setResult(r); setBusy(false);
@@ -1107,7 +1107,7 @@ function CreateInstaller() {
     <div className="card" style={{ marginTop: 12 }}>
       <div className="card-header">Create installer</div>
       <div className="text-xs text-muted" style={{ marginBottom: 8 }}>
-        Packs the app, conceptscan_llm, an empty embedded database, the Elsevier NLP cartridges (MEDSCAN, with empty msdata / xfdata) and a backup of the current dictionaries into one <strong>.msi</strong>.
+        Packs the app, conceptscan_llm, an empty embedded database, the Elsevier NLP cartridges (MEDSCAN, with empty msdata / xfdata) and a backup of the current dictionaries into one <strong>setup .exe</strong> (per user, no administrator rights needed).
         At the first start on the other computer the user picks the MEDSCAN folder (default: MEDSCAN inside the installation folder); the dictionaries are then restored from the backup and deployed, and the patterns are recompiled (no compiled *batch file is packed).
       </div>
       <button className="btn btn-primary" onClick={create} disabled={busy}>{busy ? 'Creating installer…' : '📦 Create installer'}</button>
