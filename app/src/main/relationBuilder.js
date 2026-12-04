@@ -140,6 +140,27 @@ function patternRegistrationGaps(cartPath) {
   return gaps;
 }
 
+/** Entries of the pat_* task of ttkconf.ini that ttkconf cannot run: no del_<name> / comp_<name> in [commands] (wildcards like del_cs_* count). ttkconf itself only says "invalid or undefined task: 'del_xxx'".
+ *  → [string] readable problems (empty = every pat_* entry has both commands) */
+function patTaskProblems(cartPath) {
+  const files = ['ttkconf.ini', 'ttkconf.ini.delta'].map(x => ({ x, p: path.join(cartPath, x) })).filter(f => exists(f.p));
+  const entries = new Map(), keys = { del: [], comp: [] };
+  for (const f of files) {
+    const text = readText(f.p), lines = splitLines(text);
+    const v = iniGet(text, 'tasks', 'pat_*');
+    if (v) for (const e of v.split(',')) { const n = e.trim().replace(/^\$\*_/, ''); if (n && !entries.has(n)) entries.set(n, f.x); }
+    const r = sectionRange(lines, 'commands');
+    if (r) for (let i = r.start + 1; i < r.end; i++) { const m = lines[i].match(/^\s*(del|comp)_([A-Za-z0-9_]*)(\*?)\s*=/); if (m) keys[m[1]].push({ name: m[2], wild: m[3] === '*' }); }
+  }
+  const has = (kind, n) => keys[kind].some(k => k.wild ? n.startsWith(k.name) : k.name.toLowerCase() === n.toLowerCase());
+  const out = [];
+  for (const [n, from] of entries) {
+    const miss = ['del', 'comp'].filter(k => !has(k, n)).map(k => k + '_' + n);
+    if (miss.length) out.push(`pat_* task (${from}) lists "${n}" but [commands] has no ${miss.join(' and ')} - ttkconf stops with "invalid or undefined task". Rename the entry in pat_* or add the missing command(s)`);
+  }
+  return out;
+}
+
 // ───────────────────────────── text scanning helpers ─────────────────────────────
 /** Blank out comments (keeps every index/line/column intact). Handles "…" strings and short '…' literals. */
 function stripComments(text) {
@@ -1635,7 +1656,8 @@ async function recompileAll(cartPaths, { concurrency, progress = () => {}, cance
     // rescan / reglue patterns (Epigenetics, GeneticVariant ...) have their own tasks: recomprspats / recomprgpats
     const ttk = ['ttkconf.ini', 'ttkconf.ini.delta'].map(x => path.join(cartPath, x)).filter(exists).map(readText);
     const cmds = ['recomppats', ...['recomprspats', 'recomprgpats'].filter(k => ttk.some(t => iniGet(t, 'tasks', k) !== null))];
-    tasks.push({ cartPath, cart, exe, cmds, gaps });
+    let defProblems = []; try { defProblems = patTaskProblems(cartPath); } catch { }
+    tasks.push({ cartPath, cart, exe, cmds, gaps, defProblems });
   }
   if (dryRun) { const by = {}; for (const t of tasks) by[t.cart] = 1; return { total: tasks.length, byCartridge: by, skipped, concurrency: n }; }
   const results = [];
@@ -1664,6 +1686,7 @@ async function recompileAll(cartPaths, { concurrency, progress = () => {}, cance
   const runOne = async (t) => {
     let ok = true; const msgs = [];
     for (const cmd of t.cmds) { const r = await runCmd(t, cmd); ok = ok && r.ok; if (!r.ok) msgs.push(r.message); if (!r.ok || cancel.cancelled) break; }
+    if (t.defProblems.length) msgs.unshift('ttkconf.ini: ' + t.defProblems.join('; '));
     if (t.gaps.length) msgs.push('WARNING: not rebuilt by ttkconf (not registered in ttkconf.ini): ' + t.gaps.map(g => g.folder + ' (' + g.problem + ')').join('; '));
     const fixed = fixedGaps.filter(g => g.cartridge === t.cart);
     if (fixed.length) msgs.unshift('added to the pat_* task of ttkconf.ini: ' + fixed.map(g => 'comp_' + g.prefix).join(', '));
@@ -2847,4 +2870,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { errorLines, locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { patTaskProblems, errorLines, locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
