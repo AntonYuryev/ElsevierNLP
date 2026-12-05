@@ -145,6 +145,11 @@ contextBridge.exposeInMainWorld('api', {
     exportRnef:   (opts)     => ipcRenderer.invoke('rnef:exportRnef', opts),
   },
   // DB
+  nlpData: {
+    backup:     ()   => ipcRenderer.invoke('nlpdata:backup'),
+    restore:    ()   => ipcRenderer.invoke('nlpdata:restore'),
+    onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('nlpdata:progress', h); return () => ipcRenderer.removeListener('nlpdata:progress', h); },
+  },
   installer: {
     create:     ()   => ipcRenderer.invoke('installer:create'),
     onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('installer:progress', h); return () => ipcRenderer.removeListener('installer:progress', h); },
