@@ -1081,38 +1081,42 @@ export default function DatabaseScreen({ onEditRecord }) {
         <DbExport />
       </div>
 
-      <CreateInstaller />
+      <NlpDataBackup />
 
     </div>
   );
 }
 
-// ── Create installer: one setup .exe with the app, the cartridges (empty msdata / xfdata) and a backup of the database ──
-function CreateInstaller() {
+// ── Backup NLP data / Restore NLP data: the dictionary database + the MEDSCAN installation directory in one zip file ──
+function NlpDataBackup() {
   const [busy, setBusy] = useState(false);
   const [lines, setLines] = useState([]);
   const [result, setResult] = useState(null);
   const logRef = useRef(null);
-  useEffect(() => window.api.installer.onProgress(({ step, msg }) => {
-    setLines(l => [...l.slice(-300), step ? `[${step}/7] ${msg}` : msg]);
+  useEffect(() => window.api.nlpData.onProgress(({ step, msg }) => {
+    setLines(l => [...l.slice(-300), step ? `[${step}] ${msg}` : msg]);
   }), []);
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [lines]);
-  const create = async () => {
-    if (!window.confirm('Create the installer?\n\nThis backs up the database, copies the cartridges (without the deployed dictionaries) and builds the setup .exe (installs for the current user, no administrator rights). It takes several minutes, the first time longer (NSIS is downloaded).')) return;
+  const go = async (kind) => {
     setBusy(true); setResult(null); setLines([]);
-    const r = await window.api.installer.create();
-    setResult(r); setBusy(false);
+    const r = kind === 'backup' ? await window.api.nlpData.backup() : await window.api.nlpData.restore();
+    setResult(r.canceled ? null : { ...r, kind }); setBusy(false);
   };
   return (
     <div className="card" style={{ marginTop: 12 }}>
-      <div className="card-header">Create installer</div>
+      <div className="card-header">Backup / Restore NLP data</div>
       <div className="text-xs text-muted" style={{ marginBottom: 8 }}>
-        Packs the app, conceptscan_llm, an empty embedded database, the Elsevier NLP cartridges (MEDSCAN, with empty msdata / xfdata) and a backup of the current dictionaries into one <strong>setup .exe</strong> (per user, no administrator rights needed).
-        At the first start on the other computer the user picks the MEDSCAN folder (default: MEDSCAN inside the installation folder); the dictionaries are then restored from the backup and deployed, and the patterns are recompiled (no compiled *batch file is packed).
+        <strong>Backup NLP data</strong> writes one <strong>.zip</strong> file with a backup of the dictionary database and all files of the Elsevier NLP installation directory (cartridges, patterns, macros, ini files …)
+        except the deployed dictionaries (msdata / xfdata) and the compiled *batch files, which are rebuilt.<br />
+        <strong>Restore NLP data</strong> takes such a file: restores the database (as Restore from backup), copies the installation files into the installation directory set in Settings (files with the same name are replaced),
+        deploys the dictionaries from the restored database into the cartridges (as Deploy dictionaries) and recompiles all patterns (as Recompile all). It can take a long time.
       </div>
-      <button className="btn btn-primary" onClick={create} disabled={busy}>{busy ? 'Creating installer…' : '📦 Create installer'}</button>
-      {lines.length > 0 && <pre ref={logRef} style={{ marginTop: 8, maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--bg-input, #111)', padding: 8, whiteSpace: 'pre-wrap' }}>{lines.join('\n')}</pre>}
-      {result && result.ok && <div className="alert alert-success" style={{ marginTop: 8, marginBottom: 0 }}>Installer created: {result.path} ({result.sizeMb} MB)</div>}
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn btn-primary" onClick={() => go('backup')} disabled={busy}>{busy ? 'Working…' : '📦 Backup NLP data'}</button>
+        <button className="btn btn-secondary" onClick={() => go('restore')} disabled={busy}>♻ Restore NLP data</button>
+      </div>
+      {lines.length > 0 && <pre ref={logRef} style={{ marginTop: 8, maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--bg-input, #111)', padding: 8, whiteSpace: 'pre-wrap' }}>{lines.join(String.fromCharCode(10))}</pre>}
+      {result && result.ok && <div className="alert alert-success" style={{ marginTop: 8, marginBottom: 0 }}>{result.kind === 'backup' ? `Backup created: ${result.path} (${result.sizeMb} MB, ${result.files} files)` : `Restore finished: ${result.files} files copied, dictionaries deployed, patterns recompiled.`}</div>}
       {result && !result.ok && <div className="alert alert-danger" style={{ marginTop: 8, marginBottom: 0 }}>{result.error}</div>}
     </div>
   );
