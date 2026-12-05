@@ -327,6 +327,7 @@ function createWindow() {
 app.whenReady().then(async () => {
   // Create installer (Database screen) + first-start setup of an installed copy (installer.js); the Impl functions are the handlers without their dialogs
   const installerSetup = require('./installer')({ app, ipcMain, dialog, getStore, getMainWindow: () => mainWindow, dbBackup: dbBackupImpl, dbRestore: dbRestoreImpl, deployDicts: deployDictsImpl, listCartridgesIn, DEPLOY_FILE_MAP });
+  require('./nlpdata')({ app, ipcMain, dialog, getStore, getMainWindow: () => mainWindow, dbBackup: dbBackupImpl, dbRestore: dbRestoreImpl, deployDicts: deployDictsImpl, listCartridgesIn, DEPLOY_FILE_MAP });   // Backup NLP data / Restore NLP data (Database screen)
   try {
     await startEmbeddedPostgres();
     // Apply schema (idempotent — CREATE TABLE IF NOT EXISTS) and ensure
