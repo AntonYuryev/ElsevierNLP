@@ -135,13 +135,17 @@ module.exports = function setupInstaller(ctx) {
     const win = getMainWindow();
 
     // free space: MEDSCAN (cartridges + the deployed dictionaries + the compiled batches: about 19 GB on the development PC) and the database (pg-data, about 11 GB there; it lives in the user's AppData)
-    const GB = 1024 ** 3, NEED_MEDSCAN = 20 * GB, NEED_DB = 12 * GB;
+    const GB = 1024 ** 3;
+    const hasCarts = (dir) => { try { return listCartridgesIn(dir).length > 0; } catch { return false; } };            // the folder already holds cartridges: only the template files are added / replaced (about 1 GB), not a new 20 GB installation
+    const hasDb = () => fs.existsSync(path.join(app.getPath('userData'), 'pg-data'));                            // an existing database is emptied and refilled: about 4 GB at most, not a new 12 GB one
+    let NEED_MEDSCAN = 20 * GB, NEED_DB = 12 * GB;
     const freeOf = async (p) => {                                                                       // free bytes of the drive that holds p (the nearest existing parent), null when unknown
       for (let d = path.resolve(p); ; d = path.dirname(d)) {
         try { const st = await fs.promises.statfs(d); return Number(st.bavail) * Number(st.bsize); } catch { if (path.dirname(d) === d) return null; }
       }
     };
     const spaceProblem = async (dir) => {
+      NEED_MEDSCAN = (hasCarts(dir) ? 1 : 20) * GB; NEED_DB = (hasDb() ? 4 : 12) * GB;
       const dbDir = app.getPath('userData');
       const a = await freeOf(dir), b = await freeOf(dbDir);
       const root = (p) => path.parse(path.resolve(p)).root.toLowerCase();
@@ -174,11 +178,26 @@ module.exports = function setupInstaller(ctx) {
       if (!c.canceled && c.filePaths[0]) target = c.filePaths[0];
     }
 
+    // 2. cartridges already in that folder: replace their files (Rules.msgrep, macros, ini files ...) with the installer's, or keep them?
+    //    The template holds no dictionaries and no compiled batches, so those are never replaced; they are rebuilt by the steps below.
+    let overwrite = false;
+    if (hasCarts(target)) {
+      const o = await dialog.showMessageBox(win, { type: 'question', title: 'NLPmanager setup', buttons: ['Overwrite with the installer files', 'Keep my existing files', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+        message: 'This folder already contains cartridges.',
+        detail: `${target}
+
+Overwrite: every pattern, macro and ini file that is in the installer (Rules.msgrep, All_patterns.msgrep, DictionaryMacros.msgrep, ttkconf.ini, locscan.ini ...) replaces the file with the same name here. Files that are not in the installer, the dictionaries and the compiled batches stay; the batches are recompiled afterwards.
+
+Keep: only files that are missing here are added.` });
+      if (o.response === 2) return;
+      overwrite = o.response === 0;
+    }
+
     const pw = progressWindow();
     try {
       pw.set('Copying the cartridges to ' + target + ' …');
       fs.mkdirSync(target, { recursive: true });
-      await fs.promises.cp(template, target, { recursive: true, force: false, errorOnExist: false });
+      await fs.promises.cp(template, target, { recursive: true, force: overwrite, errorOnExist: false });
       store.set('medscanDir', target);
 
       pw.set('Restoring the dictionaries into the database …');
