@@ -146,7 +146,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   // DB
   nlpData: {
-    backup:     ()   => ipcRenderer.invoke('nlpdata:backup'),
+    backup:     (opts) => ipcRenderer.invoke('nlpdata:backup', opts),
     restore:    ()   => ipcRenderer.invoke('nlpdata:restore'),
     onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('nlpdata:progress', h); return () => ipcRenderer.removeListener('nlpdata:progress', h); },
   },
