@@ -1090,6 +1090,9 @@ export default function DatabaseScreen({ onEditRecord }) {
 // ── Backup NLP data / Restore NLP data: the dictionary database + the MEDSCAN installation directory in one zip file ──
 function NlpDataBackup() {
   const [busy, setBusy] = useState(false);
+  const [dataOnly, setDataOnly] = useState(true);
+  const [lf, setLf] = useState(false);
+  const [dicts, setDicts] = useState('dump');
   const [lines, setLines] = useState([]);
   const [result, setResult] = useState(null);
   const logRef = useRef(null);
@@ -1099,20 +1102,23 @@ function NlpDataBackup() {
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [lines]);
   const go = async (kind) => {
     setBusy(true); setResult(null); setLines([]);
-    const r = kind === 'backup' ? await window.api.nlpData.backup() : await window.api.nlpData.restore();
+    const r = kind === 'backup' ? await window.api.nlpData.backup({ dataOnly, lf, dicts }) : await window.api.nlpData.restore();
     setResult(r.canceled ? null : { ...r, kind }); setBusy(false);
   };
   return (
     <div className="card" style={{ marginTop: 12 }}>
       <div className="card-header">Backup / Restore NLP data</div>
       <div className="text-xs text-muted" style={{ marginBottom: 8 }}>
-        <strong>Backup NLP data</strong> writes one <strong>.zip</strong> file with a backup of the dictionary database and all files of the Elsevier NLP installation directory (cartridges, patterns, macros, ini files …)
-        except the deployed dictionaries (msdata / xfdata) and the compiled *batch files, which are rebuilt.<br />
+        <strong>Backup NLP</strong> writes one <strong>.zip</strong> file with a backup of the dictionary database and all files of the Elsevier NLP installation directory (cartridges, patterns, macros, ini files …)
+        except the compiled *batch files, .exe files (<em>Data only</em>, the zip then also works on Linux) or, unchecked, the deployed dictionaries and compiled batches that Restore rebuilds. Never included: .log .cmd .bat .zip files and _relation_backups.<br />
         <strong>Restore NLP data</strong> takes such a file: restores the database (as Restore from backup), copies the installation files into the installation directory set in Settings (files with the same name are replaced),
         deploys the dictionaries from the restored database into the cartridges (as Deploy dictionaries) and recompiles all patterns (as Recompile all). It can take a long time.
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="btn btn-primary" onClick={() => go('backup')} disabled={busy}>{busy ? 'Working…' : '📦 Backup NLP data'}</button>
+        <button className="btn btn-primary" onClick={() => go('backup')} disabled={busy}>{busy ? 'Working…' : '📦 Backup NLP'}</button>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }} title="Checked: all files except compiled batches and .exe (for a Linux server or any computer with its own executables). Unchecked: the whole installation for another Windows copy of the app (deployed dictionaries and compiled batches left out, they are rebuilt). Never in the zip: .log .cmd .bat .zip files and _relation_backups."><input type="checkbox" checked={dataOnly} onChange={e => setDataOnly(e.target.checked)} disabled={busy} /> Data only</label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }} title="Database dump: the zip holds a backup of the dictionary database; Restore deploys the dictionaries from it (only this app reads it). Text files: Deploy dictionaries runs first, then the dictionary .tab files (msdata / xfdata / gsdata) of every cartridge go into the zip as plain text and no database dump is included; usable on Linux and Windows.">Export dictionaries as <select value={dicts} onChange={e => setDicts(e.target.value)} disabled={busy}><option value="dump">Database dump (Windows only, compact)</option><option value="text">Text files (Linux and Windows)</option></select></label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }} title="Checked: CRLF line ends of the text files (.msgrep .ini .delta .txt .cs .ms) are written as LF in the zip, for Linux. The files on disk are not changed. Unchecked: files are stored as they are."><input type="checkbox" checked={lf} onChange={e => setLf(e.target.checked)} disabled={busy} /> LF ({String.fromCharCode(92) + 'n'}) line endings (UNIX)</label>
         <button className="btn btn-secondary" onClick={() => go('restore')} disabled={busy}>♻ Restore NLP data</button>
       </div>
       {lines.length > 0 && <pre ref={logRef} style={{ marginTop: 8, maxHeight: 200, overflow: 'auto', fontSize: 11, background: 'var(--bg-input, #111)', padding: 8, whiteSpace: 'pre-wrap' }}>{lines.join(String.fromCharCode(10))}</pre>}
