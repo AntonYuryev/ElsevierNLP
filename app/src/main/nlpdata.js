@@ -26,11 +26,31 @@ module.exports = function setupNlpData(ctx) {
   let busy = false;
 
   // a file that Deploy writes again (dictionary export) or that Recompile all builds: not part of the backup
-  const isRebuilt = (p) => {
+  // never in a backup (both options): logs, command / batch scripts, zip files
+  const NEVER = /\.(log|cmd|bat|zip)$/i;
+  // dataOnly: also no program files (.exe); the deployed dictionaries stay in (a Linux server has no Deploy step) - the zip is for a computer with its own executables
+  // dictText: the deployed dictionary files (msdata / xfdata / gsdata, text .tab files) go into the zip; otherwise they are left out and Restore deploys them from the database dump
+  const isRebuilt = (p, dataOnly, dictText) => {
     const b = path.basename(p).toLowerCase();
-    if (/batch$/.test(b)) return true;
-    if (!DICT_DIRS.has(path.basename(path.dirname(p)).toLowerCase())) return false;
+    if (NEVER.test(b)) return true;
+    if (/batch$/.test(b)) return true;                                   // compiled patterns are platform specific: rebuilt on the target
+    if (dataOnly && /\.exe$/.test(b)) return true;
+    if (dictText || !DICT_DIRS.has(path.basename(path.dirname(p)).toLowerCase())) return false;
     return deployed.some(f => b === f || b.endsWith('.' + f));
+  };
+  // text files whose CRLF line ends are turned into LF in the zip when the LF option is on (the files on disk are not touched); anything else, and any file with a NUL byte, is stored as it is
+  const LF_EXT = new Set(['.msgrep', '.ini', '.delta', '.txt', '.cs', '.ms']);
+  const LF_MAX = 64 * 1024 * 1024;
+  const lfBuffer = (abs) => {
+    if (!LF_EXT.has(path.extname(abs).toLowerCase())) return null;
+    const st = fs.statSync(abs);
+    if (st.size > LF_MAX) return null;
+    const buf = fs.readFileSync(abs);
+    if (buf.subarray(0, 8192).includes(0)) return null;
+    if (!buf.includes(13)) return buf;
+    const out = Buffer.allocUnsafe(buf.length); let j = 0;
+    for (let i = 0; i < buf.length; i++) { if (buf[i] === 13 && buf[i + 1] === 10) continue; out[j++] = buf[i]; }       // CR LF -> LF (a lone CR stays)
+    return out.subarray(0, j);
   };
   const skipEntry = (rel, name) => {
     const top = rel.split(path.sep)[0];
@@ -38,14 +58,14 @@ module.exports = function setupNlpData(ctx) {
     return /^dict_compile_errors/i.test(name) || /^comp_.*\.log$/i.test(name) || / - copy(\.|$)/i.test(name);
   };
   // every file to back up: [{ abs, rel }]
-  const listFiles = (root) => {
+  const listFiles = (root, dataOnly, dictText) => {
     const out = [];
     const walk = (dir) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const abs = path.join(dir, e.name), rel = path.relative(root, abs);
         if (skipEntry(rel, e.name)) continue;
         if (e.isDirectory()) walk(abs);
-        else if (e.isFile() && !isRebuilt(abs)) out.push({ abs, rel });
+        else if (e.isFile() && !isRebuilt(abs, dataOnly, dictText)) out.push({ abs, rel });
       }
     };
     walk(root);
@@ -53,13 +73,16 @@ module.exports = function setupNlpData(ctx) {
   };
 
   // ── Backup NLP data ────────────────────────────────────────────────────────────────────────
-  ipcMain.handle('nlpdata:backup', async () => {
+  ipcMain.handle('nlpdata:backup', async (_e, opts) => {
+    const dataOnly = !(opts && opts.dataOnly === false);
+    const lf = !!(opts && opts.lf);
+    const dictText = !!(opts && opts.dicts === 'text');               // 'dump' (default): database dump, 'text': the dictionary files as text
     if (busy) return { ok: false, error: 'A backup or restore is already running.' };
     const medscanDir = getStore().get('medscanDir');
     if (!medscanDir || !fs.existsSync(medscanDir)) return { ok: false, error: 'The Elsevier NLP installation directory is not configured (Settings → Elsevier).' };
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
     const sv = await dialog.showSaveDialog(getMainWindow(), {
-      title: 'Backup NLP data', defaultPath: path.join(getStore().get('lastNlpDataDir') || app.getPath('documents'), `NLPdata_${stamp}.zip`),
+      title: 'Backup NLP data', defaultPath: path.join(getStore().get('lastNlpDataDir') || app.getPath('documents'), `NLPdata_${stamp}${dataOnly ? '_data' : ''}${lf ? '_lf' : ''}.zip`),
       filters: [{ name: 'NLP data backup', extensions: ['zip'] }],
     });
     if (sv.canceled || !sv.filePath) return { ok: false, canceled: true };
@@ -69,14 +92,24 @@ module.exports = function setupNlpData(ctx) {
     busy = true;
     const t0 = Date.now();
     try {
-      send(1, 'Backing up the database (dictionaries)…');
-      const bk = await dbBackup({ outPath: dumpTmp });
-      if (!bk.ok) throw new Error('Database backup failed: ' + (bk.error || 'unknown error'));
-      send(1, `Database backup done: ${(fs.statSync(dumpTmp).size / 1048576).toFixed(0)} MB, ${Number(bk.totalRows || 0).toLocaleString()} rows.`);
+      if (dictText) {
+        // the text files must match the database: write them again from it first (Database -> Deploy dictionaries)
+        send(1, 'Exporting the dictionaries as text files (Database → Deploy dictionaries)…');
+        const carts = listCartridgesIn(medscanDir);
+        if (!carts.length) throw new Error('No cartridges (*.bin folders) found in ' + medscanDir);
+        const dp = await deployDicts({ cartridges: carts, medscanDir });
+        if (!dp || !dp.ok) throw new Error('Deploy of the dictionaries failed: ' + ((dp && dp.error) || 'unknown error'));
+        send(1, 'Dictionary text files are up to date.');
+      } else {
+        send(1, 'Backing up the database (dictionaries)…');
+        const bk = await dbBackup({ outPath: dumpTmp });
+        if (!bk.ok) throw new Error('Database backup failed: ' + (bk.error || 'unknown error'));
+        send(1, `Database backup done: ${(fs.statSync(dumpTmp).size / 1048576).toFixed(0)} MB, ${Number(bk.totalRows || 0).toLocaleString()} rows.`);
+      }
 
       send(2, `Listing the files of ${medscanDir} …`);
-      const files = listFiles(medscanDir);
-      send(2, `${files.length.toLocaleString()} files (without deployed dictionaries and compiled batches).`);
+      const files = listFiles(medscanDir, dataOnly, dictText);
+      send(2, `${lf ? 'LF line endings in ' + [...LF_EXT].join(' ') + ' files. ' : ''}${files.length.toLocaleString()} files (${dataOnly ? 'data only: no compiled batches, no .exe' : 'without deployed dictionaries and compiled batches'}; never .log .cmd .bat .zip, _relation_backups).`);
 
       send(3, 'Writing ' + zipPath + ' …');
       const archiver = require('archiver');
@@ -84,11 +117,13 @@ module.exports = function setupNlpData(ctx) {
       const zip = archiver('zip', { zlib: { level: 1 }, forceZip64: true });
       const finished = new Promise((res, rej) => { out.on('close', res); out.on('error', rej); zip.on('error', rej); });
       zip.pipe(out);
-      zip.file(dumpTmp, { name: DUMP_NAME, store: true });                                         // already gzip
-      zip.append(JSON.stringify({ format: 1, createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname() }, null, 2), { name: 'manifest.json' });
+      if (!dictText) zip.file(dumpTmp, { name: DUMP_NAME, store: true });                                         // already gzip
+      zip.append(JSON.stringify({ format: 1, dataOnly, lf, dictionaries: dictText ? 'text' : 'dump', createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname() }, null, 2), { name: 'manifest.json' });
       let n = 0;
       for (const f of files) {
-        zip.file(f.abs, { name: ROOT + '/' + f.rel.split(path.sep).join('/') });
+        const name = ROOT + '/' + f.rel.split(path.sep).join('/');
+        const buf = lf ? lfBuffer(f.abs) : null;
+        if (buf) zip.append(buf, { name, mode: 0o644 }); else zip.file(f.abs, { name, mode: 0o644 });   // '/' separators and unix permissions: unzip on Linux gives normal files
         if (++n % 2000 === 0) send(3, `${n.toLocaleString()} of ${files.length.toLocaleString()} files queued…`);
       }
       zip.on('progress', (p) => { if (p.entries.processed % 1000 === 0) send(3, `${p.entries.processed.toLocaleString()} of ${p.entries.total.toLocaleString()} files written, ${(p.fs.processedBytes / 1048576).toFixed(0)} MB…`); });
@@ -96,7 +131,7 @@ module.exports = function setupNlpData(ctx) {
       await finished;
       const mb = (fs.statSync(zipPath).size / 1048576).toFixed(0);
       send(4, `Backup ready: ${zipPath} (${mb} MB, ${Math.round((Date.now() - t0) / 60000)} min).`);
-      return { ok: true, path: zipPath, sizeMb: Number(mb), files: files.length };
+      return { ok: true, path: zipPath, sizeMb: Number(mb), files: files.length, dataOnly, lf, dicts: dictText ? 'text' : 'dump' };
     } catch (e) {
       send(0, 'ERROR: ' + e.message);
       try { fs.rmSync(zipPath, { force: true }); } catch { }
@@ -126,24 +161,29 @@ module.exports = function setupNlpData(ctx) {
     const dumpEntry = dir.files.find(f => f.path === DUMP_NAME);
     const rootOf = (p) => [ROOT, ...OLD_ROOTS].find(r => p.startsWith(r + '/'));
     const medFiles = dir.files.filter(f => f.type === 'File' && rootOf(f.path));
-    if (!dumpEntry || !medFiles.length) return { ok: false, error: `${path.basename(zipPath)} is not an NLP data backup (no ${DUMP_NAME} and no ${ROOT}/ files).` };
+    const hasDump = !!dumpEntry;
+    if (!medFiles.length) return { ok: false, error: `${path.basename(zipPath)} is not an NLP data backup (no ${ROOT}/ files).` };
     const ask = await dialog.showMessageBox(win, {
       type: 'warning', title: 'Restore NLP data', buttons: ['Restore', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-      message: 'Replace the dictionary database and the NLP files with the backup?',
-      detail: `${path.basename(zipPath)}\n\n1. The dictionary database is emptied and reloaded from the backup (edits made since the backup are lost).\n2. ${medFiles.length.toLocaleString()} files are copied into ${medscanDir}; files with the same name are replaced (Rules.msgrep, macros, ini files …).\n3. The dictionaries are deployed from the database into the cartridges.\n4. All patterns are recompiled (can take a long time).`,
+      message: hasDump ? 'Replace the dictionary database and the NLP files with the backup?' : 'Replace the NLP files with the backup?',
+      detail: `${path.basename(zipPath)}\n\n` + (hasDump
+        ? `1. The dictionary database is emptied and reloaded from the backup (edits made since the backup are lost).\n2. ${medFiles.length.toLocaleString()} files are copied into ${medscanDir}; files with the same name are replaced (Rules.msgrep, macros, ini files …).\n3. The dictionaries are deployed from the database into the cartridges.\n4. All patterns are recompiled (can take a long time).`
+        : `This backup has no database dump: the dictionaries are text files in it.\n1. The database is not changed.\n2. ${medFiles.length.toLocaleString()} files, dictionaries included, are copied into ${medscanDir}; files with the same name are replaced.\n3. All patterns are recompiled (can take a long time).`),
     });
     if (ask.response !== 0) return { ok: false, canceled: true };
     busy = true;
     const t0 = Date.now();
     const dumpTmp = path.join(app.getPath('temp'), `nlpdata_restore_${Date.now()}.${DUMP_NAME}`);
     try {
-      send(1, 'Extracting the database backup…');
-      await new Promise((res, rej) => dumpEntry.stream().pipe(fs.createWriteStream(dumpTmp)).on('finish', res).on('error', rej));
-      send(1, 'Restoring the database (Database → Restore from backup)…');
-      const rs = await dbRestore({ filePath: dumpTmp });
-      if (!rs.ok) throw new Error('Restore of the dictionaries failed: ' + (rs.error || 'unknown error'));
-      send(1, 'Database restored.');
-      try { fs.rmSync(dumpTmp, { force: true }); } catch { }
+      if (hasDump) {
+        send(1, 'Extracting the database backup…');
+        await new Promise((res, rej) => dumpEntry.stream().pipe(fs.createWriteStream(dumpTmp)).on('finish', res).on('error', rej));
+        send(1, 'Restoring the database (Database → Restore from backup)…');
+        const rs = await dbRestore({ filePath: dumpTmp });
+        if (!rs.ok) throw new Error('Restore of the dictionaries failed: ' + (rs.error || 'unknown error'));
+        send(1, 'Database restored.');
+        try { fs.rmSync(dumpTmp, { force: true }); } catch { }
+      } else send(1, 'This backup has no database dump (dictionaries exported as text files): the database is not changed.');
 
       send(2, `Copying ${medFiles.length.toLocaleString()} files into ${medscanDir} …`);
       fs.mkdirSync(medscanDir, { recursive: true });
@@ -158,12 +198,14 @@ module.exports = function setupNlpData(ctx) {
       }
       send(2, `${n.toLocaleString()} files copied.`);
 
-      send(3, 'Deploying the dictionaries into the cartridges (Database → Deploy dictionaries)…');
       const cartridges = listCartridgesIn(medscanDir);
       if (!cartridges.length) throw new Error('No cartridges (*.bin folders) found in ' + medscanDir + ' after the copy.');
-      const dp = await deployDicts({ cartridges, medscanDir });
-      if (!dp || !dp.ok) throw new Error('Deploy of the dictionaries failed: ' + ((dp && dp.error) || 'unknown error'));
-      send(3, 'Dictionaries deployed.');
+      if (hasDump) {
+        send(3, 'Deploying the dictionaries into the cartridges (Database → Deploy dictionaries)…');
+        const dp = await deployDicts({ cartridges, medscanDir });
+        if (!dp || !dp.ok) throw new Error('Deploy of the dictionaries failed: ' + ((dp && dp.error) || 'unknown error'));
+        send(3, 'Dictionaries deployed.');
+      } else send(3, 'Dictionary text files were copied from the backup; no deploy.');
 
       send(4, 'Recompiling all patterns (Patterns → Recompile all)…');
       const rc = await require('./relationBuilder').recompileAll(cartridges.map(c => c.path), {
