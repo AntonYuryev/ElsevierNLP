@@ -52,8 +52,15 @@ module.exports = function setupNlpData(ctx) {
     for (let i = 0; i < buf.length; i++) { if (buf[i] === 13 && buf[i + 1] === 10) continue; out[j++] = buf[i]; }       // CR LF -> LF (a lone CR stays)
     return out.subarray(0, j);
   };
+  // Term Control tables (Dictionary management -> Browse -> Term Control: chemNames, Ontology, keywords, xwords*, bracketstop, spelling) do not depend on the cartridge / organism: a file with the same name and
+  // the same content found in several cartridges goes into the zip ONCE (the first one); the manifest lists the other places and Restore copies the file there.
+  const TERM_CONTROL_TABLES = ['chemnames', 'ontology', 'keywords', 'xwords', 'xwords_cells', 'xwords_cas', 'xwords_comb', 'bracketstop', 'spelling'];
+  const TERM_CONTROL_FILES = ['chemnames.tab.e', 'ontology.tab', 'keywords.tab.e', 'xwords.tab', 'xwords_cells.tab', 'xwords_cas.tab', 'xwords_comb.tab', 'bracketstop.tab', 'spelling.tab'];
+  const isTermControl = (abs) => { const b = path.basename(abs).toLowerCase(); return TERM_CONTROL_FILES.some(f => b === f || b.endsWith('.' + f)); };
+  const sha256 = (abs) => new Promise((res, rej) => { const h = require('crypto').createHash('sha256'); fs.createReadStream(abs).on('data', d => h.update(d)).on('end', () => res(h.digest('hex'))).on('error', rej); });
   const skipEntry = (rel, name) => {
     const top = rel.split(path.sep)[0];
+    if (rel.split(path.sep).slice(0, 2).join('/').toLowerCase() === 'bin/msdata') return true;      // the shared <installation>/bin/msdata folder (old Deploy output): not used by MedScan at run time
     if (top.toLowerCase() === 'dictionarybackup' || /^_(tmp|restore)/i.test(top) || name.toLowerCase() === '_relation_backups') return true;
     return /^dict_compile_errors/i.test(name) || /^comp_.*\.log$/i.test(name) || / - copy(\.|$)/i.test(name);
   };
@@ -111,6 +118,20 @@ module.exports = function setupNlpData(ctx) {
       const files = listFiles(medscanDir, dataOnly, dictText);
       send(2, `${lf ? 'LF line endings in ' + [...LF_EXT].join(' ') + ' files. ' : ''}${files.length.toLocaleString()} files (${dataOnly ? 'data only: no compiled batches, no .exe' : 'without deployed dictionaries and compiled batches'}; never .log .cmd .bat .zip, _relation_backups).`);
 
+      // term-control files that exist more than once with the same content: stored once
+      const seen = new Map(), shared = [];
+      let kept = [];
+      for (const f of files) {
+        if (!isTermControl(f.abs)) { kept.push(f); continue; }
+        const key = path.basename(f.abs).toLowerCase() + '|' + await sha256(f.abs);
+        const first = seen.get(key);
+        if (!first) { const e = { name: path.basename(f.abs), stored: f.rel.split(path.sep).join('/'), sha256: key.split('|')[1], copies: [] }; seen.set(key, e); shared.push(e); kept.push(f); }
+        else first.copies.push(f.rel.split(path.sep).join('/'));
+      }
+      const copies = shared.reduce((n, e) => n + e.copies.length, 0);
+      if (copies) send(2, `${copies} duplicate term-control file(s) (same name and content in several cartridges) are stored once; Restore copies them back.`);
+      files.length = 0; files.push(...kept);
+
       send(3, 'Writing ' + zipPath + ' …');
       const archiver = require('archiver');
       const out = fs.createWriteStream(zipPath);
@@ -118,7 +139,13 @@ module.exports = function setupNlpData(ctx) {
       const finished = new Promise((res, rej) => { out.on('close', res); out.on('error', rej); zip.on('error', rej); });
       zip.pipe(out);
       if (!dictText) zip.file(dumpTmp, { name: DUMP_NAME, store: true });                                         // already gzip
-      zip.append(JSON.stringify({ format: 1, dataOnly, lf, dictionaries: dictText ? 'text' : 'dump', createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname() }, null, 2), { name: 'manifest.json' });
+      zip.append(JSON.stringify({ format: 1, dataOnly, lf, dictionaries: dictText ? 'text' : 'dump', createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname(), termControl: { tables: TERM_CONTROL_TABLES, files: shared } }, null, 2), { name: 'manifest.json' });
+      if (copies) {                                                                                  // Linux / manual restore: the script puts the omitted copies back
+        const NL = String.fromCharCode(10), q = (x) => "'" + x.replace(/'/g, "'\"'\"'") + "'";
+        const sh = ['#!/bin/sh', '# Run in the folder that holds nlp-install/: copies the term-control files that are stored once in this backup into every place that needs them', 'set -e', 'cd nlp-install'];
+        for (const e of shared) for (const c of e.copies) sh.push('mkdir -p ' + q(path.posix.dirname(c)), 'cp -f ' + q(e.stored) + ' ' + q(c));
+        zip.append(sh.join(NL) + NL, { name: 'expand_shared_files.sh', mode: 0o755 });
+      }
       let n = 0;
       for (const f of files) {
         const name = ROOT + '/' + f.rel.split(path.sep).join('/');
@@ -197,6 +224,22 @@ module.exports = function setupNlpData(ctx) {
         if (++n % 1000 === 0) send(2, `${n.toLocaleString()} of ${medFiles.length.toLocaleString()} files copied…`);
       }
       send(2, `${n.toLocaleString()} files copied.`);
+      // term-control files that the backup stores once: put the copies where the manifest says
+      try {
+        const mf = dir.files.find(f => f.path === 'manifest.json');
+        const man = mf ? JSON.parse((await mf.buffer()).toString('utf8')) : null;
+        let c = 0;
+        for (const e of (man && man.termControl && man.termControl.files) || []) {
+          const src = path.resolve(medscanDir, ...e.stored.split('/'));
+          if (!src.startsWith(base) || !fs.existsSync(src)) continue;
+          for (const cp of e.copies || []) {
+            const dest = path.resolve(medscanDir, ...cp.split('/'));
+            if (!dest.startsWith(base)) continue;
+            fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(src, dest); c++;
+          }
+        }
+        if (c) send(2, `${c} term-control file copies restored from the files stored once.`);
+      } catch (e) { send(2, 'Warning: the shared term-control files could not be expanded: ' + e.message); }
 
       const cartridges = listCartridgesIn(medscanDir);
       if (!cartridges.length) throw new Error('No cartridges (*.bin folders) found in ' + medscanDir + ' after the copy.');
