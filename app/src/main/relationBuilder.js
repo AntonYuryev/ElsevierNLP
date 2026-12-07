@@ -1522,7 +1522,7 @@ async function checkMsgrepFile(cartPath, { file, text, extra }) {
  * Which of the compile jobs use one of the pattern sets (&NAME) — in the rules of their folders, or through another set that calls it? A set defined in a shared file
  * (grdata/cs/AllPatterns.msgrep) is included by many pattern folders, but only the batches whose rules call it change when it is edited. A job whose files cannot be read is kept.
  */
-function jobsUsingSets(cartPath, jobs, names) {
+function jobsUsingSets(cartPath, jobs, names, withMacros = false) {      // withMacros: names may be $macros too (a macro used in other macros / sets / rules); otherwise &sets only
   const cache = new Map();
   const load = (f) => {
     if (cache.has(f)) return cache.get(f);
@@ -1543,7 +1543,7 @@ function jobsUsingSets(cartPath, jobs, names) {
         grew = false;
         for (const r of recs) for (const d of r.defs) {
           const nm = d.name.toLowerCase();
-          if (closure.has(nm) || !d.name.startsWith('&')) continue;
+          if (closure.has(nm) || !(d.name.startsWith('&') || (withMacros && d.name.startsWith('$')))) continue;
           if ([...closure].some(c => token(c).test(d.body))) { closure.add(nm); grew = true; }
         }
       }
@@ -1614,7 +1614,7 @@ async function compileFolder(cartPath, relDir, opts = {}) {
   }
   if (!jobs.size && !fresh.length) throw new Error('No ttkconf compile command (comp_…) is defined for ' + rel + ' or the folders in it, and it holds no pattern folder (a .msgrep file with CONTROL rules) to register — nothing to compile.');
   if (opts.onlyUsing && opts.onlyUsing.length) {                       // a pattern set of a shared file was edited: only the batches whose rules call it
-    const keep = jobsUsingSets(cartPath, [...jobs.values()], opts.onlyUsing);
+    const keep = jobsUsingSets(cartPath, [...jobs.values()], opts.onlyUsing, !!opts.withMacros);
     for (const k of [...jobs.keys()]) if (!keep.some(j => j.prefix === k)) jobs.delete(k);
     fresh.length = 0;
   }
@@ -1623,6 +1623,42 @@ async function compileFolder(cartPath, relDir, opts = {}) {
   for (const j of jobs.values()) out.push(await compileJob(cartPath, ttkExe, j));
   for (const nf of fresh) out.push(await registerAndCompileFolder(cartPath, nf, ttkExe));
   return { ok: out.every(x => x.ok), jobs: out };
+}
+
+/**
+ * "Recompile" of the Edit macro dialog: rebuild ONLY the batches (.grbatch …) whose pattern folders use the $macro — in their rules, in a pattern set (&NAME) that uses it, or through
+ * another macro that uses it (the usage is followed through macros and sets, in every file the folder includes). Everything else keeps its batch.
+ * cartridges: folder names to do (default: this cartridge, plus every other cartridge when allCartridges). dryRun: only the plan.
+ * → { ok, name, results: [{ cartridge, ok, jobs: [{ prefix, batch, folders, ok?, message? }], note? }], rebuilt, failed }
+ */
+async function recompileForMacro(cartPath, { name, allCartridges = false, cartridges = null, dryRun = false } = {}) {
+  name = String(name || '').trim();
+  if (!/^\$[A-Za-z_]\w*$/.test(name)) throw new Error('A macro name starts with $, e.g. $NOT_CONTRACTED.');
+  let carts = [cartPath, ...(allCartridges ? siblingCartridges(cartPath) : [])];
+  if (Array.isArray(cartridges) && cartridges.length) {
+    const want = new Set(cartridges.map(c => String(c).toLowerCase()));
+    carts = [cartPath, ...siblingCartridges(cartPath)].filter(p => want.has(path.basename(p).toLowerCase()));
+  }
+  const one = async (p) => {
+    const cart = path.basename(p), rec = { cartridge: cart, ok: true, jobs: [] };
+    if (!exists(path.join(p, 'ttkconf.exe'))) return { ...rec, note: 'no ttkconf.exe — skipped' };
+    for (const top of ['grdata', 'rgdata', 'rsdata']) {                 // msgrep pattern folders, reglue rules, rescan patterns: whatever ttkconf compiles from them
+      if (!exists(path.join(p, top))) continue;
+      try {
+        const r = await compileFolder(p, top, { onlyUsing: [name], withMacros: true, dryRun });
+        if (dryRun) rec.jobs.push(...(r.plan || []));
+        else { rec.jobs.push(...(r.jobs || [])); if (!r.ok) rec.ok = false; }
+      } catch (e) {
+        if (!/No ttkconf compile command/.test(e.message)) { rec.ok = false; rec.jobs.push({ prefix: top, ok: false, message: e.message }); }   // 'nothing to compile in this folder' is not an error
+      }
+    }
+    return rec;
+  };
+  const results = new Array(carts.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(3, carts.length) }, async () => { for (;;) { const i = next++; if (i >= carts.length) return; results[i] = await one(carts[i]); } }));
+  const all = results.flatMap(r => r.jobs);
+  return { ok: results.every(r => r.ok), name, dryRun, results, rebuilt: all.filter(j => j.ok).length, failed: all.filter(j => j.ok === false).length, planned: all.length };
 }
 
 /**
@@ -2535,7 +2571,8 @@ function suggestContext(cartPath, markup, sentenceText) {
     }
   } catch { /* siblings are optional */ }
   for (const kv of Object.values(props)) if (kv.Effect) kv.Effect = ['positive', 'negative', 'unknown'];   // closed vocabulary
-  return { relations, aliases: GE_NAMES, propAliases: PROP_GE_NAMES, usage, props, types, entityTypes, ...macroPrompt(cartPath, sentenceText, null) };
+  const entityCount = Object.keys(entityTypes).length;            // marked-up IsFrame entities (two entities of ONE type, e.g. SmallMol is_a SmallMol, are enough for a relation)
+  return { relations, aliases: GE_NAMES, propAliases: PROP_GE_NAMES, usage, props, types, entityTypes, entityCount, ...macroPrompt(cartPath, sentenceText, null) };
 }
 
 // ───────────────────────────── Step 6: register + compile ─────────────────────────────
@@ -2870,4 +2907,4 @@ function relationMatches(cartPath, { relation, regulator, target }) {
   return { current, others };
 }
 
-module.exports = { patTaskProblems, errorLines, locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
+module.exports = { patTaskProblems, errorLines, locateMsgrepRefs, getPendingChanges, clearPendingChanges, changedPatternSets, STD_MSOOPT, patternRegistrationGaps, ensurePatTask, fixMacroPatterns, pipelineDirs, relationMatches, pairFolders, frameFolders, findExtracting, findUsedPatterns, viewExistingSet, otherCartridgeSets, macroPrompt, testPattern, findExistingSets, suggestContext, frameCheck, macroDefinitions, warmMacros, findMacrosWith, macroFileCandidates, addMacro, macroInfo, editMacro, renameMacro, searchAlternatives, recompileAll, readMsgrepFile, saveMsgrepFile, ensureMacroIncludes, checkMsgrepFile, findSetDefs, macroLocations, compileFolder, recompileForMacro, listRelationTypes, findRelationPatterns, getInfo, readNodeTypes, readRelationEntities, declareRelation, revertDeclaration, validatePattern, generateFiles, compileRelation };
