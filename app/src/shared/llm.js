@@ -187,7 +187,7 @@ export async function callLlm(messages, overrides = {}) {
   const send = (b) => window.api.llm.fetch({ url: `${base}/chat/completions`, headers: authHeaders, body: b });
   let data;
   try { data = await send(effort && effort !== 'off' ? { ...reqBody, reasoning_effort: effort } : reqBody); }
-  catch (e) { if (effort && effort !== 'off' && /reasoning|unsupported|unrecognized|unknown/i.test(String(e && e.message))) data = await send(reqBody); else throw e; }
+  catch (e) { if (effort && effort !== 'off' && /reasoning|thinking|effort|unsupported|not supported|unrecognized|unknown/i.test(String(e && e.message))) data = await send(reqBody); else throw e; }
   // (temperature / top_p are only sent when they differ from the model's implicit 1: some models, e.g. gpt-5.6-luna via Portkey, reject any explicit value with HTTP 400 "unsupported_value")
   return data.choices?.[0]?.message?.content ?? '';
 }
