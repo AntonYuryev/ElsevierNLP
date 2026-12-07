@@ -2309,9 +2309,17 @@ async function deployDictsImpl({ cartridges, medscanDir }) {
         : [r.medscan_id, r.alias].join('\t');
     };
 
-    // ── Export shared term-control files to bin/msdata/ (once) ─────────────────
-    const binMsdata = path.join(medscanDir, 'bin', 'msdata');
-    fs.mkdirSync(binMsdata, { recursive: true });
+    // ── Export shared term-control files: built once, written to the msdata/ of every target cartridge (the <MEDSCAN>/bin folder is not used by MedScan at run time and is not written) ─────────────────
+    // write `content` into the first target cartridge, copy that file to the others
+    const writeShared = (m, content, targetCarts) => {
+      let first = null;
+      for (const cart of targetCarts) {
+        const dir = path.join(cart.path, 'msdata');
+        fs.mkdirSync(dir, { recursive: true });
+        const dest = path.join(dir, m.file);
+        if (!first) { fs.writeFileSync(dest, content, 'utf8'); first = dest; } else fs.copyFileSync(first, dest);
+      }
+    };
 
     for (const m of DEPLOY_FILE_MAP.filter(m => m.binDir)) {
       let content;
@@ -2322,14 +2330,8 @@ async function deployDictsImpl({ cartridges, medscanDir }) {
         );
         if (!res.rows) { send('log', `✗ Query failed: chemnames`); continue; }
         content = res.rows.map(rowToLine(m)).join('\n');
-        send('log', `✓ ${m.file} → bin/msdata/ (${res.rows.length} rows)`);
-        const targetCarts = cartridges; // all cartridges
-        fs.writeFileSync(path.join(binMsdata, m.file), content, 'utf8');
-        for (const cart of targetCarts) {
-          const cartMsdata = path.join(cart.path, 'msdata');
-          fs.mkdirSync(cartMsdata, { recursive: true });
-          fs.copyFileSync(path.join(binMsdata, m.file), path.join(cartMsdata, m.file));
-        }
+        send('log', `✓ ${m.file} → msdata/ of ${cartridges.length} cartridge(s) (${res.rows.length} rows)`);
+        writeShared(m, content, cartridges); // all cartridges
         continue;
       }
       if (m.cols === 'bracketstop') {
@@ -2348,7 +2350,7 @@ async function deployDictsImpl({ cartridges, medscanDir }) {
           lines.push(r.flag ? `${r.word}\t${r.flag}` : r.word);
         }
         content = lines.join('\n');
-        send('log', `✓ ${m.file} → bin/msdata/ (${res.rows.length} entries)`);
+        send('log', `✓ ${m.file} → msdata/ of the cartridges (${res.rows.length} entries)`);
       } else {
         // Only xwords_cells has a flags column; xwords / xwords_cas do not.
         const sqlCols = m.cols === 'xword_flags'                             ? 'xword, flags'
@@ -2359,19 +2361,14 @@ async function deployDictsImpl({ cartridges, medscanDir }) {
         const res = await dbq(`SELECT ${sqlCols} FROM "${m.table}" ORDER BY ${orderCol}`);
         if (!res.rows) { send('log', `✗ Query failed: ${m.table}`); continue; }
         content = res.rows.map(rowToLine(m)).join('\n');
-        send('log', `✓ ${m.file} → bin/msdata/ (${res.rows.length} rows)`);
+        send('log', `✓ ${m.file} → msdata/ of the cartridges (${res.rows.length} rows)`);
       }
-      // Write to bin/msdata/ and duplicate into target cartridges' msdata/
+      // Write into the target cartridges' msdata/
       // (cartridgeFilter restricts which cartridges receive the file; absent = all cartridges)
       const targetCarts = m.cartridgeFilter
         ? cartridges.filter(c => m.cartridgeFilter.includes(c.name))
         : cartridges;
-      fs.writeFileSync(path.join(binMsdata, m.file), content, 'utf8');
-      for (const cart of targetCarts) {
-        const cartMsdata = path.join(cart.path, 'msdata');
-        fs.mkdirSync(cartMsdata, { recursive: true });
-        fs.copyFileSync(path.join(binMsdata, m.file), path.join(cartMsdata, m.file));
-      }
+      writeShared(m, content, targetCarts);
     }
 
     // ── Export per-cartridge entity files ────────────────────────────────────
