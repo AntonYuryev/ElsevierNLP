@@ -138,19 +138,21 @@ module.exports = function setupNlpData(ctx) {
       const zip = archiver('zip', { zlib: { level: 1 }, forceZip64: true });
       const finished = new Promise((res, rej) => { out.on('close', res); out.on('error', rej); zip.on('error', rej); });
       zip.pipe(out);
+      // archiver 4.x writes size 0 / CRC 0 into the zip directory for a compressed in-memory entry (WinRAR then shows empty files); a stream entry gets the right values
+      const addText = (data, opts) => zip.append(require('stream').Readable.from([Buffer.isBuffer(data) ? data : Buffer.from(data)]), opts);
       if (!dictText) zip.file(dumpTmp, { name: DUMP_NAME, store: true });                                         // already gzip
-      zip.append(JSON.stringify({ format: 1, dataOnly, lf, dictionaries: dictText ? 'text' : 'dump', createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname(), termControl: { tables: TERM_CONTROL_TABLES, files: shared } }, null, 2), { name: 'manifest.json' });
+      addText(JSON.stringify({ format: 1, dataOnly, lf, dictionaries: dictText ? 'text' : 'dump', createdAt: new Date().toISOString(), medscanDir, files: files.length, host: require('os').hostname(), termControl: { tables: TERM_CONTROL_TABLES, files: shared } }, null, 2), { name: 'manifest.json' });
       if (copies) {                                                                                  // Linux / manual restore: the script puts the omitted copies back
         const NL = String.fromCharCode(10), q = (x) => "'" + x.replace(/'/g, "'\"'\"'") + "'";
         const sh = ['#!/bin/sh', '# Run in the folder that holds nlp-install/: copies the term-control files that are stored once in this backup into every place that needs them', 'set -e', 'cd nlp-install'];
         for (const e of shared) for (const c of e.copies) sh.push('mkdir -p ' + q(path.posix.dirname(c)), 'cp -f ' + q(e.stored) + ' ' + q(c));
-        zip.append(sh.join(NL) + NL, { name: 'expand_shared_files.sh', mode: 0o755 });
+        addText(sh.join(NL) + NL, { name: 'expand_shared_files.sh', mode: 0o755 });
       }
       let n = 0;
       for (const f of files) {
         const name = ROOT + '/' + f.rel.split(path.sep).join('/');
         const buf = lf ? lfBuffer(f.abs) : null;
-        if (buf) zip.append(buf, { name, mode: 0o644 }); else zip.file(f.abs, { name, mode: 0o644 });   // '/' separators and unix permissions: unzip on Linux gives normal files
+        if (buf) addText(buf, { name, mode: 0o644 }); else zip.file(f.abs, { name, mode: 0o644 });   // '/' separators and unix permissions: unzip on Linux gives normal files
         if (++n % 2000 === 0) send(3, `${n.toLocaleString()} of ${files.length.toLocaleString()} files queued…`);
       }
       zip.on('progress', (p) => { if (p.entries.processed % 1000 === 0) send(3, `${p.entries.processed.toLocaleString()} of ${p.entries.total.toLocaleString()} files written, ${(p.fs.processedBytes / 1048576).toFixed(0)} MB…`); });
