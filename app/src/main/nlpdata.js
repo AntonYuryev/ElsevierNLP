@@ -68,7 +68,8 @@ module.exports = function setupNlpData(ctx) {
   const listFiles = (root, dataOnly, dictText) => {
     const out = [];
     const walk = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => { const x = a.name.toLowerCase(), y = b.name.toLowerCase(); return x < y ? -1 : x > y ? 1 : 0; });   // fixed order on any file system: the first copy of a shared term-control file is always from the alphabetically first cartridge
+      for (const e of entries) {
         const abs = path.join(dir, e.name), rel = path.relative(root, abs);
         if (skipEntry(rel, e.name)) continue;
         if (e.isDirectory()) walk(abs);
