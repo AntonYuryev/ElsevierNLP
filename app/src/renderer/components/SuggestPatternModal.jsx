@@ -890,7 +890,7 @@ export default function SuggestPatternModal({ cart, sentence, markup, markupView
               Only IsFrame node types that are marked up in this sentence are offered: {ctx.types.map(t => `${t.type} (${t.examples[0]})`).join(', ') || 'none'}.
               An entity that is not marked up cannot take part in an extraction pattern. The wizard opens for the pattern you design; the other relations stay here for the next one.
             </div>
-            {typeNames.length < 2 && <div className="alert alert-warning" style={{ marginTop: 8 }}>Fewer than two IsFrame node types are marked up in this sentence — no relation can be extracted from it by this cartridge.</div>}
+            {(ctx.entityCount ?? typeNames.length) < 2 && <div className="alert alert-warning" style={{ marginTop: 8 }}>Fewer than two IsFrame entities are marked up in this sentence — no relation can be extracted from it by this cartridge.</div>}
           </>
         )}
 
