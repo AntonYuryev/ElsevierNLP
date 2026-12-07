@@ -2526,6 +2526,7 @@ ipcMain.handle('relation:macroFiles', relWrap(({ cartPath, text, relationName })
 ipcMain.handle('relation:macroInfo', relWrap(({ cartPath, name }) => ({ info: relationBuilder.macroInfo(cartPath, name) })));
 ipcMain.handle('relation:editMacro', relWrap((a) => ({ result: relationBuilder.editMacro(a.cartPath, a) })));
 ipcMain.handle('relation:renameMacro', relWrap((a) => ({ result: relationBuilder.renameMacro(a.cartPath, a) })));
+ipcMain.handle('relation:recompileMacro', relWrap(async (a) => ({ result: await relationBuilder.recompileForMacro(a.cartPath, a) })));
 ipcMain.handle('relation:findSetDefs', relWrap(({ cartPath, file, names }) => ({ defs: relationBuilder.findSetDefs(cartPath, file, names) })));
 ipcMain.handle('relation:readFile', relWrap(({ cartPath, file }) => ({ file: relationBuilder.readMsgrepFile(cartPath, file) })));
 ipcMain.handle('relation:saveFile', relWrap((a) => ({ saved: relationBuilder.saveMsgrepFile(a.cartPath, a) })));
