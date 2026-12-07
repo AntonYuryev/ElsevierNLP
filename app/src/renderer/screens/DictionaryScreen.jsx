@@ -6942,7 +6942,6 @@ const DICT_TABLES = [
   { label: 'cellDictionary', table: 'celldictionary' },
   { label: 'combNames',      table: 'combnames'      },
   { label: 'CASDictionary',  table: 'casdictionary'  },
-  { label: 'chemNames',      table: 'chemnames'      },
   { label: 'UserDict',       table: 'userdict'       },
   { label: 'ObjectNames',    table: 'objectnames'    },
   { label: 'rsmap',          table: 'rsmap'          },
@@ -6950,12 +6949,16 @@ const DICT_TABLES = [
 
 // Tables included in the cross-table Statistics view (entity alias tables + keywords)
 const STATS_TABLES = [
-  ...DICT_TABLES,
+  ...DICT_TABLES.slice(0, 5),
+  { label: 'chemNames', table: 'chemnames' },      // a Term Control table in the Browse view, still counted here
+  ...DICT_TABLES.slice(5),
   { label: 'keywords', table: 'keywords' },
 ];
 
 // Term Control Tables — shown in the dropdown at the bottom
 const TERM_CONTROL_TABLES = [
+  { label: 'chemNames',   table: 'chemnames'    },     // cartridge / organism independent
+  { label: 'Ontology',    table: 'ontology'     },
   { label: 'keywords',    table: 'keywords'     },
   { label: 'xwords',      table: 'xwords'       },
   { label: 'xwords_cells',table: 'xwords_cells' },
@@ -6963,7 +6966,6 @@ const TERM_CONTROL_TABLES = [
   { label: 'xwords_comb', table: 'xwords_comb'  },
   { label: 'bracketstop', table: 'bracketstop'  },
   { label: 'spelling',    table: 'spelling'     },
-  { label: 'Ontology',    table: 'ontology'     },
 ];
 
 // Service lookup tables (derived caches — read-only, no id/bdeleted/curated columns)
