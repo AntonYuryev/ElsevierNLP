@@ -7621,7 +7621,7 @@ function RecordSection({ record, onChange, onSave, saving, isDirty, cartridges =
   const ontology = record.ontology || [];
   const updateOntology = (i, patch) => onChange({ ...record, ontology: ontology.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
   const removeOntology = (i) => onChange({ ...record, ontology: ontology[i]._id == null ? ontology.filter((_, j) => j !== i) : ontology.map((x, j) => (j === i ? { ...x, _deleted: true } : x)) });
-  const addOntology = () => onChange({ ...record, ontology: [...ontology, { _id: null, class: '', urn: '', _origClass: null, _origUrn: null, _deleted: false }] });
+  const addOntology = () => onChange({ ...record, ontology: [...ontology, { _id: null, class: '', urn: record.urn || '', _origClass: null, _origUrn: null, _deleted: false }] });
   const ontologyShown = ontology.filter(o => !o._deleted || showDeleted);
   const ontologyRows = ontologyShown.map((o, k) => {
     const i = ontology.indexOf(o);
