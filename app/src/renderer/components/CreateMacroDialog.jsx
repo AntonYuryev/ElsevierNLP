@@ -16,6 +16,7 @@ export default function CreateMacroDialog({ api, cartPath, cartName, patternText
   const [done, setDone] = useState(null);
   const [orig, setOrig] = useState(null);                       // edit: { body, file, topLevel }
   const [newName, setNewName] = useState(null);                 // edit: the name typed in the Rename row (null = row closed)
+  const [recomp, setRecomp] = useState(null);                   // edit: null | { busy } | { result } — the "Recompile" run
 
   useEffect(() => {
     let live = true;
@@ -67,6 +68,30 @@ export default function CreateMacroDialog({ api, cartPath, cartName, patternText
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
 
+  // Recompile: only the batches whose pattern folders use this macro (in rules, pattern sets, or through other macros). cartridges: the folder names to do (default: this one, and all when the box is checked)
+  const recompile = async (cartridges) => {
+    setRecomp({ busy: true });
+    try {
+      const r = await api.recompileMacro({ cartPath, name, allCartridges: all && topLevel, cartridges });
+      if (r.ok === false) throw new Error(r.error);
+      setRecomp({ result: r.result });
+    } catch (e) { setRecomp({ error: e.message }); }
+  };
+  const recompView = !recomp ? null : recomp.busy ? <div className="text-xs text-muted" style={{ marginBottom: 8 }}>Recompiling the batches that use {name} …</div>
+    : recomp.error ? <div className="text-danger" style={{ marginBottom: 8, whiteSpace: 'pre-wrap' }}>{recomp.error}</div>
+    : <div style={{ marginBottom: 8, maxHeight: 220, overflowY: 'auto' }}>
+        <div style={{ color: recomp.result.ok ? 'var(--success, #a6e3a1)' : 'var(--danger, #f38ba8)', marginBottom: 4 }}>
+          {recomp.result.ok ? '✓' : '⚠'} {recomp.result.planned} batch{recomp.result.planned !== 1 ? 'es' : ''} use{recomp.result.planned === 1 ? 's' : ''} <code>{name}</code>: {recomp.result.rebuilt} rebuilt{recomp.result.failed ? `, ${recomp.result.failed} failed` : ''}{recomp.result.planned === 0 ? ' — no pattern folder uses it, nothing to compile' : ''}.
+        </div>
+        {recomp.result.results.map(c => <div key={c.cartridge} className="text-xs" style={{ marginBottom: 2 }}>
+          <b>{c.cartridge}</b>{c.note ? <span className="text-muted"> — {c.note}</span> : c.jobs.length === 0 ? <span className="text-muted"> — nothing uses it</span> : null}
+          {c.jobs.map((j, i) => <div key={i} style={{ marginLeft: 12, color: j.ok === false ? 'var(--danger, #f38ba8)' : undefined }}>
+            {j.ok === false ? '✗' : '✓'} <code>{j.batch || j.prefix}</code> <span className="text-muted">({(j.folders || []).join(', ')})</span>{j.ok === false && j.message ? <div style={{ whiteSpace: 'pre-wrap' }}>{j.message}</div> : null}
+          </div>)}
+        </div>)}
+      </div>;
+  const dirty = !!orig && body.trim().replace(/\s+/g, ' ') !== String(orig.body || '').trim().replace(/\s+/g, ' ');
+
   return (
     <FloatingDialog title={editName ? 'Edit macro ' + editName : 'Create macro'} width={680} dock="left">
       <div style={{ padding: 12, fontSize: 12 }}>
@@ -75,7 +100,12 @@ export default function CreateMacroDialog({ api, cartPath, cartName, patternText
           {done.unchanged?.length > 0 && <div className="text-xs text-muted" style={{ marginBottom: 6 }}>Nothing to do in: {done.unchanged.map((s, i) => <span key={i}>{i > 0 && '; '}<b>{s.cartridge}</b> ({s.reason})</span>)}.</div>}
           {done.skipped.length > 0 && <div style={{ color: 'var(--warning, #e8a000)', marginBottom: 6 }}>Left unchanged — they differ: {done.skipped.map((s, i) => <div key={i}><b>{s.cartridge}</b> — {s.reason}</div>)}</div>}
           <div className="text-xs text-muted" style={{ marginBottom: 8 }}>A copy of each changed file is kept in <code>_relation_backups</code> (that of its cartridge; the master copy's backup is in this cartridge's folder, under <code>bin</code>).</div>
-          <button className="btn btn-sm btn-secondary" onClick={onClose}>Close</button>
+          {done.edited && recompView}
+          <div style={{ display: 'flex', gap: 8 }}>
+            {done.edited && <button className="btn btn-sm btn-primary" disabled={recomp?.busy} title={`Rebuild only the batches whose patterns use ${name}, in the ${done.added.length} changed cartridge${done.added.length !== 1 ? 's' : ''}`}
+              onClick={() => recompile(done.added.map(a => a.cartridge).filter(c => !/^bin \(/.test(c)))}>{recomp?.busy ? 'Recompiling…' : 'Recompile'}</button>}
+            <button className="btn btn-sm btn-secondary" onClick={onClose}>Close</button>
+          </div>
         </> : <>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
             <label style={{ width: 90 }}>Macro name</label>
@@ -117,9 +147,13 @@ export default function CreateMacroDialog({ api, cartPath, cartName, patternText
             <button className="btn btn-sm btn-secondary" onClick={() => setNewName(null)}>Cancel rename</button>
           </div>}
           {error && <div className="text-danger" style={{ marginBottom: 8, whiteSpace: 'pre-wrap' }}>{error}</div>}
+          {editName && recompView}
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-sm btn-primary" disabled={busy || commas || !file || name.trim().length < 2 || !body.trim() || (editName && !orig)} onClick={add}>{busy ? (editName ? 'Saving…' : 'Adding…') : (editName ? 'Save' : 'Add')}</button>
             {editName && newName === null && <button className="btn btn-sm btn-secondary" disabled={busy || !orig} title="Give the macro another name: its definition and all its uses are renamed" onClick={() => setNewName(name)}>Rename…</button>}
+            {editName && newName === null && <button className="btn btn-sm btn-secondary" disabled={busy || recomp?.busy || !orig || dirty}
+              title={dirty ? `Save the macro first: Recompile uses the saved files` : `Find the pattern sets and frames that use ${name} and rebuild only their batches${all && topLevel ? ' (in all cartridges)' : ''}`}
+              onClick={() => recompile(null)}>{recomp?.busy ? 'Recompiling…' : 'Recompile'}</button>}
             <button className="btn btn-sm btn-secondary" onClick={onClose}>Cancel</button>
           </div>
         </>}
