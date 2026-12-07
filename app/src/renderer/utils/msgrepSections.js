@@ -90,8 +90,16 @@ export function parseSections(text) {
       }
       end = Math.min(i, code.length);
     }
+    // an entity is typed where it is first written with a type list (%a(Protein,SmallMol)); a bare %a in another frame of the rule is the same entity
+    const defs = {};
+    for (const b of bodies) for (const x of b.matchAll(/\b(?:in|out)\s*=\s*%(\w+)\s*\(([^)]*)\)/gi)) if (!(x[1] in defs)) defs[x[1]] = x[2].split(/[\s,]+/).filter(Boolean).map(typeTok);
+    const typeList = (b, k) => {
+      const x = b.match(new RegExp('\\b' + k + '\\s*=\\s*%(\\w+)\\s*(\\(([^)]*)\\))?', 'i'));
+      if (!x) return [];
+      return x[2] ? x[3].split(/[\s,]+/).filter(Boolean).map(typeTok) : (defs[x[1]] || []);
+    };
     const prop = (b, k) => (b.match(new RegExp('\\b' + k + '\\s*=\\s*"([^"]*)"', 'i')) || [])[1];
-    const types = (b, k) => { const x = b.match(new RegExp('\\b' + k + '\\s*=\\s*%\\w+\\s*\\(([^)]*)\\)', 'i')); return x ? x[1].split(/[\s,]+/).filter(Boolean).map(typeTok).join(',') : ''; };
+    const types = (b, k) => typeList(b, k).join(',');
     const cts = [...new Set(bodies.map(b => prop(b, 'ControlType')).filter(Boolean))];
     const eff = [...new Set(bodies.map(b => prop(b, 'Effect')).filter(Boolean))];
     const first = bodies.find(b => types(b, 'in') && types(b, 'out')) || bodies[0];
@@ -101,8 +109,7 @@ export function parseSections(text) {
     const frames = bodies.map(b => {
       const props = {};
       for (const x of b.matchAll(/\b(\w+)\s*=\s*"([^"]*)"/g)) props[x[1]] = x[2];
-      const ty = (k) => { const x = b.match(new RegExp('\\b' + k + '\\s*=\\s*%\\w+\\s*\\(([^)]*)\\)', 'i')); return x ? x[1].split(/[\s,]+/).filter(Boolean).map(typeTok) : []; };
-      return { in: ty('in'), out: ty('out'), props };
+      return { in: typeList(b, 'in'), out: typeList(b, 'out'), props };
     });
     out.push({
       kind: 'control', frames, calls, symbolic: frames.map(symbolic).join('  ·  '),
