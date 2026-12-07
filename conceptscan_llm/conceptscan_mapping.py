@@ -619,6 +619,12 @@ def triples_to_lines(toks, triples, min_ent=2, require_verb=True, first_main=Fal
             sub, obj = sub2, obj2
         else:
             obj = ' '.join(x.text for x in toks[o[0]:o[1]])
+        if entity_only and full_predicate and vw and vw[-1] not in PREPOSITIONS:      # the model's predicate stops before the preposition that leads into the object ("participate" | "in" arrestin-dependent ...): the preposition is part of the predicate
+            k = o[0]
+            while k - 1 >= s[1] and k - o[0] > -3 and not toks[k - 1].entity and len(toks[k - 1].words) == 1 and toks[k - 1].words[0] in PREPOSITIONS: k -= 1
+            if k < o[0] and k - 1 >= s[1] and toks[k - 1].words and (toks[k - 1].words[-1] == vw[-1] or toks[k - 1].words[-1] in verb_forms(vw[-1])):
+                prep = [w for x in toks[k:o[0]] for w in x.words]
+                if prep: verb = verb + ' ' + ' '.join(prep); note(t, 'predicate extended with the preposition "%s" that stands right before noun phrase 2' % ' '.join(prep))
         before, after, tail = [], [], []                                        # pairs mode: effect / change type / preposition words, in the order of the sentence
         if any(t.get(k) for _, ks in EXTRA_FIELDS for k in ks):
             before, after, tail = place_extras(toks, t, s, o, verb, pick_verb(toks, verb, s, o), require_verb, sent_words, note)
