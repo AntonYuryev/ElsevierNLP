@@ -189,6 +189,7 @@ contextBridge.exposeInMainWorld('api', {
     macroInfo: (a) => ipcRenderer.invoke('relation:macroInfo', a),
     editMacro: (a) => ipcRenderer.invoke('relation:editMacro', a),
     renameMacro: (a) => ipcRenderer.invoke('relation:renameMacro', a),
+    recompileMacro: (a) => ipcRenderer.invoke('relation:recompileMacro', a),
     recompilePlan: (a) => ipcRenderer.invoke('relation:recompilePlan', a),
     recompileAll: (a) => ipcRenderer.invoke('relation:recompileAll', a),
     recompileCancel: () => ipcRenderer.invoke('relation:recompileCancel'),
