@@ -617,7 +617,8 @@ export default function SuggestPatternModal({ cart, sentence, markup, markupView
 [design]   after macro fix: ${fixedAll[i]}` : ''}`));
     if (!candidatesP.length) {
       const err = new Error('The LLM did not return a usable pattern. Its complete reply is shown below.');
-      err.reply = String(reply);                                       // the whole reply, shown in the dialog
+      const info = callLlm.lastInfo;
+      err.reply = String(reply).trim() ? String(reply) : '(The LLM returned an EMPTY reply.' + (info ? ' finish_reason: ' + (info.finish_reason || 'n/a') + (info.usage ? '; usage: ' + JSON.stringify(info.usage) : '') + (info.refusal ? '; refusal: ' + info.refusal : '') + (info.raw ? '\nGateway response (start): ' + info.raw : '') : '') + (info && info.finish_reason === 'length' ? ' — the model\'s reasoning used up all 4096 output tokens; lower "Reasoning effort" in Settings → LLM Connector or use a non-reasoning model.' : '') + ')';   // the whole reply, shown in the dialog
       console.info('[design] LLM reply without a usable pattern:\n' + err.reply);
       throw err;
     }
@@ -896,6 +897,14 @@ export default function SuggestPatternModal({ cart, sentence, markup, markupView
 
         <div className="modal-actions" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
           {phase === 'design' && <span className="flex items-center gap-8"><span className="spinner" /><span className="text-muted text-sm">Designing pattern… {progress}</span></span>}
+          {ctx && phase === 'confirm' && (() => {
+            // the relation to write the pattern for: the one the design failed for, else the first complete row (its types / properties / sentence-or-pseudo-sentence choice pick the frame)
+            const mineRow = (errorRow && rows?.find(r => r.id === errorRow.id)) || rows?.find(r => !bad(r)) || null;
+            const can = !!mineRow && !bad(mineRow) && !wizardOpen;
+            return <button className="btn btn-secondary" disabled={!can}
+              title={mineRow ? `Skip the LLM: open the frame and pattern set of ${cart.name} that fits ${mineRow.regulator} — ${mineRow.relation}${mineRow.props?.Effect ? ' (Effect=' + mineRow.props.Effect + ')' : ''} → ${mineRow.target} in the pattern editor, with an empty pattern ${mineRow.lines.length ? 'for the ConceptScan pseudo-sentences' : 'for the tagged sentence (-I msout)'} to write yourself` : 'Choose a relation first (＋ Add a relation myself)'}
+              onClick={() => design(mineRow, mineRow.lines.length ? '@regulator $ACT @target' : '@regulator @target', null)}>Create pattern myself</button>;
+          })()}
           {ctx && phase === 'confirm' && <button className="btn btn-secondary" onClick={() => askGuess(ctx)}>Ask again</button>}
           <button className="btn btn-secondary" onClick={onClose} disabled={phase === 'design'}>Close</button>
         </div>
