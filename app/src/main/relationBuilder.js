@@ -1628,10 +1628,13 @@ async function compileFolder(cartPath, relDir, opts = {}) {
 /**
  * "Recompile" of the Edit macro dialog: rebuild ONLY the batches (.grbatch …) whose pattern folders use the $macro — in their rules, in a pattern set (&NAME) that uses it, or through
  * another macro that uses it (the usage is followed through macros and sets, in every file the folder includes). Everything else keeps its batch.
- * cartridges: folder names to do (default: this cartridge, plus every other cartridge when allCartridges). dryRun: only the plan.
- * → { ok, name, results: [{ cartridge, ok, jobs: [{ prefix, batch, folders, ok?, message? }], note? }], rebuilt, failed }
+ * cartridges: folder names to do (default: this cartridge, plus every other cartridge when allCartridges).
+ * dryRun: only the PLAN → { ok, name, plan: [{ cartridge, prefix, batch, folders, bytes }], totalBytes, cartridges: n, notes: [{ cartridge, note }] } (bytes = size of the existing batch: the weight of the job for the time estimate)
+ * else the plan is run (cartridges at the same time, the batches of one cartridge one after the other):
+ *   progress({ type: 'plan' | 'start' | 'done', … }) ('done' has ok, message, ms, done, total, doneBytes, totalBytes); cancel.cancelled: no new batch starts (the running one finishes, its old batch is kept if it fails)
+ *   → { ok, name, plan, results: [{ cartridge, prefix, batch, folders, ok, message, ms }], rebuilt, failed, cancelled, seconds }
  */
-async function recompileForMacro(cartPath, { name, allCartridges = false, cartridges = null, dryRun = false } = {}) {
+async function recompileForMacro(cartPath, { name, allCartridges = false, cartridges = null, dryRun = false, progress = () => {}, cancel = {}, concurrency = 3 } = {}) {
   name = String(name || '').trim();
   if (!/^\$[A-Za-z_]\w*$/.test(name)) throw new Error('A macro name starts with $, e.g. $NOT_CONTRACTED.');
   let carts = [cartPath, ...(allCartridges ? siblingCartridges(cartPath) : [])];
@@ -1639,26 +1642,53 @@ async function recompileForMacro(cartPath, { name, allCartridges = false, cartri
     const want = new Set(cartridges.map(c => String(c).toLowerCase()));
     carts = [cartPath, ...siblingCartridges(cartPath)].filter(p => want.has(path.basename(p).toLowerCase()));
   }
-  const one = async (p) => {
-    const cart = path.basename(p), rec = { cartridge: cart, ok: true, jobs: [] };
-    if (!exists(path.join(p, 'ttkconf.exe'))) return { ...rec, note: 'no ttkconf.exe — skipped' };
+  // the plan: which batches use the macro (nothing is compiled here)
+  const plan = [], notes = [];
+  await Promise.all(carts.map(async (p) => {
+    const cart = path.basename(p);
+    if (!exists(path.join(p, 'ttkconf.exe'))) { notes.push({ cartridge: cart, note: 'no ttkconf.exe — skipped' }); return; }
     for (const top of ['grdata', 'rgdata', 'rsdata']) {                 // msgrep pattern folders, reglue rules, rescan patterns: whatever ttkconf compiles from them
       if (!exists(path.join(p, top))) continue;
       try {
-        const r = await compileFolder(p, top, { onlyUsing: [name], withMacros: true, dryRun });
-        if (dryRun) rec.jobs.push(...(r.plan || []));
-        else { rec.jobs.push(...(r.jobs || [])); if (!r.ok) rec.ok = false; }
+        const r = await compileFolder(p, top, { onlyUsing: [name], withMacros: true, dryRun: true });
+        for (const j of r.plan || []) { let bytes = 0; try { if (j.batch) bytes = fs.statSync(path.join(p, j.batch)).size; } catch { } plan.push({ cartridge: cart, cartPath: p, prefix: j.prefix, batch: j.batch, folders: j.folders, bytes }); }
       } catch (e) {
-        if (!/No ttkconf compile command/.test(e.message)) { rec.ok = false; rec.jobs.push({ prefix: top, ok: false, message: e.message }); }   // 'nothing to compile in this folder' is not an error
+        if (!/No ttkconf compile command/.test(e.message)) notes.push({ cartridge: cart, note: e.message });     // 'nothing to compile in this folder' is not a problem
       }
     }
-    return rec;
+  }));
+  plan.sort((x, y) => x.cartridge.localeCompare(y.cartridge) || String(x.batch).localeCompare(String(y.batch)));
+  const known = plan.filter(j => j.bytes > 0).map(j => j.bytes), avg = known.length ? known.reduce((x, y) => x + y, 0) / known.length : 1;
+  for (const j of plan) if (!(j.bytes > 0)) j.bytes = Math.round(avg);            // a batch that does not exist yet weighs as much as the average one
+  const totalBytes = plan.reduce((x, j) => x + j.bytes, 0);
+  const pub = plan.map(({ cartPath: _p, ...j }) => j);
+  if (dryRun) return { ok: true, name, plan: pub, totalBytes, cartridges: new Set(plan.map(j => j.cartridge)).size, notes };
+
+  const t0 = Date.now();
+  progress({ type: 'plan', total: plan.length, totalBytes, plan: pub });
+  const results = [];
+  let done = 0, doneBytes = 0;
+  const byCart = new Map();
+  for (const j of plan) { if (!byCart.has(j.cartPath)) byCart.set(j.cartPath, []); byCart.get(j.cartPath).push(j); }
+  const queue = [...byCart.entries()];
+  const worker = async () => {
+    for (;;) {
+      const item = queue.shift();
+      if (!item || cancel.cancelled) return;
+      const [p, jobs] = item, ttk = path.join(p, 'ttkconf.exe');
+      for (const j of jobs) {
+        if (cancel.cancelled) return;
+        progress({ type: 'start', cartridge: j.cartridge, batch: j.batch, prefix: j.prefix, bytes: j.bytes });
+        const t1 = Date.now();
+        const r = await compileJob(p, ttk, { prefix: j.prefix, batch: j.batch, folders: j.folders });
+        const rec = { cartridge: j.cartridge, prefix: j.prefix, batch: j.batch, folders: j.folders, bytes: j.bytes, ok: !!r.ok, message: r.message || '', ms: Date.now() - t1 };
+        results.push(rec); done++; doneBytes += j.bytes;
+        progress({ type: 'done', ...rec, done, total: plan.length, doneBytes, totalBytes });
+      }
+    }
   };
-  const results = new Array(carts.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(3, carts.length) }, async () => { for (;;) { const i = next++; if (i >= carts.length) return; results[i] = await one(carts[i]); } }));
-  const all = results.flatMap(r => r.jobs);
-  return { ok: results.every(r => r.ok), name, dryRun, results, rebuilt: all.filter(j => j.ok).length, failed: all.filter(j => j.ok === false).length, planned: all.length };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, byCart.size)) }, worker));
+  return { ok: results.every(r => r.ok) && !cancel.cancelled, name, dryRun: false, plan: pub, results, notes, rebuilt: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, cancelled: !!cancel.cancelled, totalBytes, doneBytes, seconds: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
 /**
