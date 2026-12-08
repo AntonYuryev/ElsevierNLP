@@ -7006,7 +7006,7 @@ function AddAliasDialog({ record, cartridges = [], onAdd, onClose }) {
   const _et = resolveEntityTypeFromId(record.msId);
   const _defaultDict = (() => {
     const rnef = _et?.rnef;
-    if (['Protein', 'Complex', 'FunctionalClass', 'Treatment'].includes(rnef)) return 'curnames';
+    if (['Protein', 'Complex', 'FunctionalClass', 'Treatment', 'GeneticVariant', 'MedicalProcedure', 'ProteinDomain'].includes(rnef)) return 'curnames';   // = ENTITY_TO_TABLE (shared/entityTypes.js)
     if (rnef === 'SmallMol') return 'casdictionary';
     return 'celldictionary';
   })();
@@ -9107,6 +9107,8 @@ Return this exact JSON structure:
           if (msIdNum >= 3000000  && msIdNum < 4000000)  return 'curnames'; // Complex
           if (msIdNum >= 12000000 && msIdNum < 13000000) return 'curnames'; // FunctionalClass
           if (msIdNum >= 13000000 && msIdNum < 14000000) return 'curnames'; // Treatment
+          if (msIdNum >= 16000000 && msIdNum < 18000000) return 'curnames'; // MedicalProcedure, GeneticVariant
+          if (msIdNum >= 45000000 && msIdNum < 46000000) return 'curnames'; // ProteinDomain
           return 'celldictionary'; // all others
         };
         const newAliasObjs = dedupedSynonyms.map(s => {
