@@ -189,5 +189,10 @@ export async function callLlm(messages, overrides = {}) {
   try { data = await send(effort && effort !== 'off' ? { ...reqBody, reasoning_effort: effort } : reqBody); }
   catch (e) { if (effort && effort !== 'off' && /reasoning|thinking|effort|unsupported|not supported|unrecognized|unknown/i.test(String(e && e.message))) data = await send(reqBody); else throw e; }
   // (temperature / top_p are only sent when they differ from the model's implicit 1: some models, e.g. gpt-5.6-luna via Portkey, reject any explicit value with HTTP 400 "unsupported_value")
-  return data.choices?.[0]?.message?.content ?? '';
+  const ch = data.choices?.[0];
+  const content = ch?.message?.content;
+  const text = Array.isArray(content) ? content.map(p => p?.text ?? '').join('') : (content ?? '');
+  // what the provider said about the end of the reply (an empty reply is usually finish_reason "length": the reasoning used all tokens)
+  callLlm.lastInfo = { finish_reason: ch?.finish_reason || null, usage: data.usage || null, refusal: ch?.message?.refusal || null, raw: text ? null : JSON.stringify(data).slice(0, 700) };
+  return text;
 }
