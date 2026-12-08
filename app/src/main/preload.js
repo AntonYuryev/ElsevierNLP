@@ -189,7 +189,14 @@ contextBridge.exposeInMainWorld('api', {
     macroInfo: (a) => ipcRenderer.invoke('relation:macroInfo', a),
     editMacro: (a) => ipcRenderer.invoke('relation:editMacro', a),
     renameMacro: (a) => ipcRenderer.invoke('relation:renameMacro', a),
-    recompileMacro: (a) => ipcRenderer.invoke('relation:recompileMacro', a),
+    macroRecompilePlan: (a) => ipcRenderer.invoke('relation:macroRecompilePlan', a),
+    macroRecompileRun: (a) => ipcRenderer.invoke('relation:macroRecompileRun', a),
+    macroRecompileCancel: () => ipcRenderer.invoke('relation:macroRecompileCancel'),
+    onMacroRecompileProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('relation:macroRecompileProgress', handler);
+      return () => ipcRenderer.removeListener('relation:macroRecompileProgress', handler);
+    },
     recompilePlan: (a) => ipcRenderer.invoke('relation:recompilePlan', a),
     recompileAll: (a) => ipcRenderer.invoke('relation:recompileAll', a),
     recompileCancel: () => ipcRenderer.invoke('relation:recompileCancel'),
