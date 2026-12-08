@@ -2526,7 +2526,19 @@ ipcMain.handle('relation:macroFiles', relWrap(({ cartPath, text, relationName })
 ipcMain.handle('relation:macroInfo', relWrap(({ cartPath, name }) => ({ info: relationBuilder.macroInfo(cartPath, name) })));
 ipcMain.handle('relation:editMacro', relWrap((a) => ({ result: relationBuilder.editMacro(a.cartPath, a) })));
 ipcMain.handle('relation:renameMacro', relWrap((a) => ({ result: relationBuilder.renameMacro(a.cartPath, a) })));
-ipcMain.handle('relation:recompileMacro', relWrap(async (a) => ({ result: await relationBuilder.recompileForMacro(a.cartPath, a) })));
+// Edit macro -> Recompile: plan first (which batches use the macro, how big), then the run with progress ('relation:macroRecompileProgress'); Stop = no new batch starts
+let macroRecompileRun = null;
+ipcMain.handle('relation:macroRecompilePlan', relWrap(async (a) => ({ result: await relationBuilder.recompileForMacro(a.cartPath, { ...a, dryRun: true }) })));
+ipcMain.handle('relation:macroRecompileRun', async (event, a) => {
+  if (macroRecompileRun || recompileRun) return { ok: false, error: 'A recompile is already running.' };
+  const cancel = { cancelled: false };
+  macroRecompileRun = cancel;
+  const send = (p) => { try { event.sender.send('relation:macroRecompileProgress', p); } catch (_) {} };
+  try { return { ok: true, result: await relationBuilder.recompileForMacro(a.cartPath, { ...a, dryRun: false, cancel, progress: send }) }; }
+  catch (e) { return { ok: false, error: e.message }; }
+  finally { macroRecompileRun = null; }
+});
+ipcMain.handle('relation:macroRecompileCancel', () => { if (macroRecompileRun) macroRecompileRun.cancelled = true; return { ok: true }; });
 ipcMain.handle('relation:findSetDefs', relWrap(({ cartPath, file, names }) => ({ defs: relationBuilder.findSetDefs(cartPath, file, names) })));
 ipcMain.handle('relation:readFile', relWrap(({ cartPath, file }) => ({ file: relationBuilder.readMsgrepFile(cartPath, file) })));
 ipcMain.handle('relation:saveFile', relWrap((a) => ({ saved: relationBuilder.saveMsgrepFile(a.cartPath, a) })));
