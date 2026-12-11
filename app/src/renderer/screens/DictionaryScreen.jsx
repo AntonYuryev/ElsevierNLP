@@ -7614,6 +7614,8 @@ function RecordSection({ record, onChange, onSave, saving, isDirty, cartridges =
     return [g, hasDeleted, rsmap];
   }, [record.aliases, showDeleted]);
 
+  // rsmap viewer: a new row with the protein name of this record; the HGVS code and the URN are typed by the user
+  const addRsmap = () => onChange({ ...record, aliases: [...record.aliases, { alias: localName || record.entityName || '', match: '', urn: '', dict: 'rsmap', organisms: [], cartridges: [], _orig: null, _origDict: null, _origMatch: null, _deleted: false }] });
   const updateAlias = (i, patch) =>
     onChange({ ...record, aliases: record.aliases.map((x, j) => j === i ? { ...x, ...patch } : x) });
 
@@ -8342,7 +8344,7 @@ function RecordSection({ record, onChange, onSave, saving, isDirty, cartridges =
                   </tr>
                 </thead>
                 <tbody>
-                  {rsmapAliases.map(item => (
+                  {[...rsmapAliases.filter(x => x._orig == null), ...rsmapAliases.filter(x => x._orig != null)].map(item => (
                     <tr key={item._i} style={item.bdeleted ? { textDecoration: 'line-through', opacity: 0.5 } : undefined}>
                       <td>
                         <input className="form-control" style={{ padding: '1px 5px', width: '100%', minWidth: 120 }}
@@ -8350,7 +8352,7 @@ function RecordSection({ record, onChange, onSave, saving, isDirty, cartridges =
                           onChange={e => updateAlias(item._i, { alias: e.target.value })} />
                       </td>
                       <td>
-                        <input className="form-control mono" style={{ padding: '1px 5px', width: '100%', minWidth: 100 }}
+                        <input className="form-control mono" style={{ padding: '1px 5px', width: '100%', minWidth: 100 }} autoFocus={item._orig == null && !item.match} placeholder={item._orig == null ? 'HGVS code' : undefined}
                           value={item.match || ''}
                           onChange={e => updateAlias(item._i, { match: e.target.value })} />
                       </td>
@@ -8375,6 +8377,7 @@ function RecordSection({ record, onChange, onSave, saving, isDirty, cartridges =
             <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, flexShrink: 0 }}>
               <button className="btn btn-sm btn-secondary" style={{ fontSize: 11 }}
                 onClick={() => setRsmapModalOpen(false)}>Close</button>
+              <button className="btn btn-sm btn-primary" style={{ fontSize: 11 }} title="Add a row with the protein name of this record; type the HGVS code and the URN" onClick={addRsmap}>+ Add record</button>
               <span style={{ fontSize: 11, color: 'var(--text-muted)', alignSelf: 'center' }}>
                 Changes are saved with the main record Save button.
               </span>
@@ -9285,6 +9288,10 @@ Return this exact JSON structure:
         a.alias !== a._orig || a.match !== a._origMatch ||
         !arrEq(a.cartridges, a._origCartridges) || !arrEq(a.organisms, a._origOrganisms))
     );
+    const noHgvs = aliasesNeedingWrite.filter(a => a.dict === 'rsmap' && !String(a.match || '').trim());
+    if (noHgvs.length > 0) {
+      throw new Error(`Cannot save — the HGVS code is empty for ${noHgvs.length} rsmap record${noHgvs.length === 1 ? '' : 's'} (${noHgvs.slice(0, 3).map(a => `"${a.alias}"`).join(', ')}${noHgvs.length > 3 ? ', …' : ''}). Open "Edit rsmap records", type the HGVS code or delete the row.`);
+    }
     const emptyOrgsAliases   = aliasesNeedingWrite.filter(a => a.dict !== 'rsmap' && resolveOrgs(a).length === 0);
     const emptyCartsAliases  = aliasesNeedingWrite.filter(a => a.dict !== 'rsmap' && resolveCarts(a).length === 0);
     if (emptyOrgsAliases.length > 0) {
@@ -9323,10 +9330,10 @@ Return this exact JSON structure:
         // rsmap uses protein_name/hgvs_code instead of alias/match
         if (a.dict === 'rsmap') {
           await window.api.db.query(
-            `INSERT INTO rsmap (medscan_id, protein_name, hgvs_code, normalized, curated, created_at, updated_at)
-             VALUES ($1, $2, $3, lower($2 || ' ' || $3), TRUE, NOW(), NOW())
+            `INSERT INTO rsmap (medscan_id, protein_name, hgvs_code, urn, normalized, curated, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, lower($2 || ' ' || $3), TRUE, NOW(), NOW())
              ON CONFLICT (medscan_id, protein_name, hgvs_code) DO NOTHING`,
-            [rec.msId, aliasVal, a.match || '']
+            [rec.msId, aliasVal, a.match || '', a.urn || null]
           );
           continue;
         }
@@ -9370,10 +9377,10 @@ Return this exact JSON structure:
         // rsmap uses protein_name/hgvs_code
         if (a.dict === 'rsmap') {
           await window.api.db.query(
-            `INSERT INTO rsmap (medscan_id, protein_name, hgvs_code, normalized, curated, created_at, updated_at)
-             VALUES ($1, $2, $3, lower($2 || ' ' || $3), TRUE, ${origCreated}, NOW())
+            `INSERT INTO rsmap (medscan_id, protein_name, hgvs_code, urn, normalized, curated, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, lower($2 || ' ' || $3), TRUE, ${origCreated}, NOW())
              ON CONFLICT (medscan_id, protein_name, hgvs_code) DO NOTHING`,
-            [rec.msId, aliasVal, a.match || '']
+            [rec.msId, aliasVal, a.match || '', a.urn || null]
           );
           continue;
         }
